@@ -5,11 +5,14 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import random
 import sys
+import time
 from collections.abc import Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from .clock import PacedVirtualClock, VirtualClock
 from .config import GameConfig
 from .simulation import SCENARIOS, SimulationResult, run_simulation
 from .vision import DEFAULT_MODEL_PATH
@@ -38,6 +41,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=0, help="seed for voice-line variants")
     parser.add_argument("--round-seconds", type=float, default=45.0, help="round timeout in seconds")
     parser.add_argument("--voice", action="store_true", help="speak Japanese lines (local TTS)")
+    parser.add_argument(
+        "--realtime",
+        action="store_true",
+        help="simulation: run at wall-clock speed so the round can be watched (default: instant)",
+    )
+    parser.add_argument(
+        "--face",
+        action="store_true",
+        help="simulation: show expressions on the robot's face display (servos are never used)",
+    )
     parser.add_argument("--model-path", type=Path, default=DEFAULT_MODEL_PATH, help="face landmarker model")
     parser.add_argument("--no-model-download", action="store_true", help="fail instead of downloading the model once")
     parser.add_argument(LIVE_ACK, dest="live_ack", action="store_true", help="required for --mode live")
@@ -64,6 +77,49 @@ def print_result(result: SimulationResult) -> None:
             print(f"  [{name}/{expression}] {line}")
 
 
+def run_simulation_cli(args: argparse.Namespace) -> SimulationResult:
+    """Run the simulation, optionally paced in real time and shown on the face display/voice."""
+    clock = PacedVirtualClock(start=100.0) if args.realtime else VirtualClock(start=100.0)
+    log.info(
+        "event=simulation_start scenario=%s realtime=%s face=%s voice=%s note='motion is virtual; servos unused'",
+        args.scenario,
+        args.realtime,
+        args.face,
+        args.voice,
+    )
+    if not (args.face or args.voice):
+        return run_simulation(
+            args.scenario, args.difficulty, args.seed, round_timeout_s=args.round_seconds, clock=clock
+        )
+
+    from .app import open_display, open_speaker
+    from .effects import PalmimoEffectSink
+
+    display = open_display() if args.face else None
+    speaker = open_speaker(args.voice)
+    sink = PalmimoEffectSink(display, speaker, random.Random(args.seed))
+    try:
+        result = run_simulation(
+            args.scenario,
+            args.difficulty,
+            args.seed,
+            round_timeout_s=args.round_seconds,
+            clock=clock,
+            device_effects=sink,
+        )
+        # Let the final reaction be shown/spoken before the process exits.
+        if not sink.wait_idle(timeout=15.0):
+            log.warning("event=effects_not_finished")
+        time.sleep(1.0)
+        return result
+    finally:
+        sink.close()
+        if speaker is not None:
+            speaker.close()
+        if display is not None:
+            display.disconnect()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point."""
     args = build_parser().parse_args(argv)
@@ -87,8 +143,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         log.error("event=bad_argument round_seconds must be within 10..120")
         return 2
     if args.mode == "simulation":
-        result = run_simulation(args.scenario, args.difficulty, args.seed, round_timeout_s=args.round_seconds)
-        print_result(result)
+        print_result(run_simulation_cli(args))
         return 0
     if args.mode == "live" and not args.live_ack:
         log.error("event=live_refused reason='missing %s; read docs/SAFETY.md first'", LIVE_ACK)

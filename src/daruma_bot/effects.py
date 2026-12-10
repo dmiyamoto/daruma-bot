@@ -12,8 +12,9 @@ import logging
 import queue
 import random
 import threading
+import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from palmimo_sdk import FaceDisplay, Speaker
@@ -108,11 +109,16 @@ class PalmimoEffectSink:
         self._rng = rng or random.Random(0)
         self._queue: queue.Queue[str | None] = queue.Queue(maxsize=max_queue)
         self.dropped = 0
+        self._outstanding = 0
+        self._cond = threading.Condition()
+        self._last_speech: Any = None
         self._thread = threading.Thread(target=self._loop, name="daruma-effects", daemon=True)
         self._thread.start()
 
     def play(self, name: str) -> None:
         """Queue without blocking; drop the oldest entry when full."""
+        with self._cond:
+            self._outstanding += 1
         while True:
             try:
                 self._queue.put_nowait(name)
@@ -121,8 +127,32 @@ class PalmimoEffectSink:
                 try:
                     self._queue.get_nowait()
                     self.dropped += 1
+                    self._done_one()
                 except queue.Empty:
                     pass
+
+    def _done_one(self) -> None:
+        with self._cond:
+            self._outstanding -= 1
+            self._cond.notify_all()
+
+    def wait_idle(self, timeout: float) -> bool:
+        """Wait until queued effects were shown and the last line finished speaking.
+
+        Returns:
+            True if everything finished within *timeout*.
+        """
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while self._outstanding > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(remaining)
+        handle = self._last_speech
+        if handle is not None:
+            handle.join(max(0.0, deadline - time.monotonic()))
+        return time.monotonic() < deadline
 
     def close(self, timeout: float = 1.0) -> None:
         """Stop the worker (pending effects may be discarded)."""
@@ -135,15 +165,38 @@ class PalmimoEffectSink:
             name = self._queue.get()
             if name is None:
                 return
-            expression, line, hold_ms = resolve(name, self._rng)
-            log.info("event=effect name=%s expression=%s line=%s", name, expression, line or "")
-            if expression and self._display is not None:
-                try:
-                    self._display.set_expression(expression, hold_ms)
-                except Exception:
-                    log.warning("event=expression_failed name=%s", name, exc_info=True)
-            if line and self._speaker is not None:
-                try:
-                    self._speaker.say(line, lang="ja")
-                except Exception:
-                    log.warning("event=speech_failed name=%s", name, exc_info=True)
+            try:
+                self._show(name)
+            finally:
+                self._done_one()
+
+    def _show(self, name: str) -> None:
+        expression, line, hold_ms = resolve(name, self._rng)
+        log.debug("event=effect_device name=%s expression=%s", name, expression)
+        if expression and self._display is not None:
+            try:
+                self._display.set_expression(expression, hold_ms)
+            except Exception:
+                log.warning("event=expression_failed name=%s", name, exc_info=True)
+        if line and self._speaker is not None:
+            try:
+                self._last_speech = self._speaker.say(line, lang="ja")
+            except Exception:
+                log.warning("event=speech_failed name=%s", name, exc_info=True)
+
+
+class TeeEffectSink:
+    """Forwards every effect to several sinks (e.g. the log and the face display)."""
+
+    def __init__(self, *sinks: EffectSink) -> None:
+        self.sinks = sinks
+
+    def play(self, name: str) -> None:
+        """Forward to every sink."""
+        for sink in self.sinks:
+            sink.play(name)
+
+    def close(self) -> None:
+        """Close every sink."""
+        for sink in self.sinks:
+            sink.close()

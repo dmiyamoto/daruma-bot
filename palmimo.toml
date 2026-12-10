@@ -11,8 +11,9 @@ schema = 1
 name = "daruma-bot"
 description = "Reverse Red Light, Green Light: close your eyes and the robot sneaks closer; open them to freeze it."
 
-# Run through `uv run` in the app directory; no shell.
-command = ["python", "main.py", "--mode", "{mode}", "--difficulty", "{difficulty}", "--scenario", "{scenario}", "{voice}"]
+# Run through `uv run` in the app directory; no shell. Portal launches are always
+# paced in real time (--realtime) so a simulated round can be watched.
+command = ["python", "main.py", "--mode", "{mode}", "--difficulty", "{difficulty}", "--scenario", "{scenario}", "--realtime", "{face}", "{voice}"]
 
 # camera: eye-state detection. motor_display: the face display (the servo driver is
 # never constructed in Portal modes). audio: optional Japanese voice lines.
@@ -36,6 +37,12 @@ type = "enum"
 choices = ["blink-only", "calibration-fail", "demo", "frozen-camera", "human-win", "multiple-faces", "robot-fault", "robot-win", "stale-frames", "stop-failure", "timeout", "unknown-during-move", "unknown-pause"]
 default = "demo"
 description = "Scripted scenario used in simulation mode (ignored in vision mode)."
+
+[params.face]
+type = "bool"
+default = true
+flag = "--face"
+description = "Show the game's reactions on the robot's face display in simulation mode (servos are never used)."
 
 [params.voice]
 type = "bool"

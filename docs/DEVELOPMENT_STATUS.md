@@ -11,7 +11,7 @@ Session date: 2026-12-10. Nothing was committed, pushed, installed to Portal, or
 | `uv add palmimo-sdk` then `uv add "palmimo-sdk[hardware,face,speech]>=0.1.5,<0.2" "mediapipe>=1.3,<2"` | `uv.lock` with 50 packages |
 | `uv add --dev pytest ruff` | pytest 9.2.0, ruff 0.17.6 |
 | `uv lock --check`, `uv sync --locked` | consistent |
-| `uv run pytest` | **87 passed** in ~2.9 s |
+| `uv run pytest` | **89 passed** in ~2.9 s |
 | `uv run ruff check .` | All checks passed |
 | `uv run ruff format --check .` | 35 files already formatted |
 | `uv run python main.py` (and all 13 `--scenario` values) | expected outcomes (table below) |
@@ -64,3 +64,16 @@ Follow docs/SAFETY.md and the checklist in docs/TESTING.md. In short: an enclose
 1. Review the diff, then commit and push (only when the user decides to).
 2. Install to Portal from GitHub (private repo: register a fine-grained read-only token first) and run `simulation`, then `vision`.
 3. Operator-run hardware gate as above; update this file with measured results.
+
+## Device report 2026-12-10: Portal launch "ended instantly"
+
+Symptom: launched from Portal with default parameters, the app logged a complete round within ~5 ms and exited; nothing appeared on the robot.
+
+Cause: not a crash. The default `simulation` mode advanced a virtual clock instantly, and its reactions went only to the log (`LogEffectSink`). The face display was never opened in simulation mode.
+
+Fix:
+- `--realtime`: the simulation paces its virtual clock against wall time (`PacedVirtualClock`). Results stay deterministic and the round takes ~15 s. Portal's `command` always passes it.
+- `--face` (Portal parameter `face`, default on): simulation reactions are shown on the SDK `FaceDisplay`, plus voice with `voice`. Servos are never constructed. If the display cannot be opened, reactions fall back to logs.
+- Before exiting, the app waits up to 15 s for queued expressions and the last spoken line.
+
+Verified locally: `uv run python main.py --mode simulation --difficulty 2 --scenario demo --realtime` takes ~14 s wall time, with the same event timeline as the instant run. The face display path is tested with a fake display only; it has not been re-run on the device yet.

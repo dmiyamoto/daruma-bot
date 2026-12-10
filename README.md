@@ -23,6 +23,7 @@ uv sync
 uv run python main.py                          # simulation, scenario "demo"
 uv run python main.py --list-scenarios
 uv run python main.py --scenario robot-win --difficulty 3
+uv run python main.py --realtime --face        # watchable pace; reactions on the robot's face (as Portal runs it)
 ```
 
 Vision mode on a DevKit. The first run downloads the 3.7 MB MediaPipe face model once and verifies its sha256. Add `--voice` for Japanese speech; the first run downloads the Piper voice once.

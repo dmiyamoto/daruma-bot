@@ -144,3 +144,44 @@ def test_dispatch_orders_stop_before_effects() -> None:
     runner.dispatch([PlayEffect("caught"), RequestStop("x")])
     kinds = [type(i).__name__ for _, i in runner.dispatched[-2:]]
     assert kinds == ["RequestStop", "PlayEffect"]
+
+
+def test_paced_clock_waits_in_wall_time_without_drift() -> None:
+    from daruma_bot.clock import PacedVirtualClock
+
+    wall = {"t": 0.0}
+    sleeps: list[float] = []
+
+    def fake_sleep(s: float) -> None:
+        sleeps.append(s)
+        wall["t"] += s
+
+    clock = PacedVirtualClock(start=100.0, wall_sleep=fake_sleep, wall_now=lambda: wall["t"])
+    for _ in range(10):
+        wall["t"] += 0.01  # compute time is absorbed, not added
+        clock.sleep(0.1)
+    assert clock.now() == pytest.approx(101.0)
+    assert wall["t"] == pytest.approx(1.0)
+
+
+def test_wait_idle_waits_for_queue_and_speech() -> None:
+    class Handle:
+        def __init__(self) -> None:
+            self.joined = False
+
+        def join(self, timeout: float | None = None) -> None:
+            self.joined = True
+
+    class Speaker:
+        def __init__(self) -> None:
+            self.handle = Handle()
+
+        def say(self, text: str, lang: str | None = None) -> Handle:
+            return self.handle
+
+    speaker = Speaker()
+    sink = PalmimoEffectSink(None, speaker)  # type: ignore[arg-type]
+    sink.play("human_win")
+    assert sink.wait_idle(timeout=2.0)
+    assert speaker.handle.joined
+    sink.close()

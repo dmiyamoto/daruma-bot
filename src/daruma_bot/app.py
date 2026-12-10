@@ -92,7 +92,7 @@ def _ask(prompt: str) -> str:
         return ""
 
 
-def _open_display() -> Any | None:
+def open_display() -> Any | None:
     from palmimo_sdk import FaceDisplay
 
     display = FaceDisplay()
@@ -104,7 +104,7 @@ def _open_display() -> Any | None:
         return None
 
 
-def _open_speaker(enabled: bool) -> Any | None:
+def open_speaker(enabled: bool) -> Any | None:
     if not enabled:
         return None
     from palmimo_sdk import Speaker, SpeakerConfig
@@ -159,10 +159,10 @@ def run_device_mode(
             stack.callback(measurer.close)
             camera = HeadCamera(HeadCameraConfig(proc_width=640, proc_height=480))
             stack.callback(camera.close)
-            display = _open_display()
+            display = open_display()
             if display is not None:
                 stack.callback(display.disconnect)
-            speaker = _open_speaker(voice)
+            speaker = open_speaker(voice)
             if speaker is not None:
                 stack.callback(speaker.close)
             effects = PalmimoEffectSink(display, speaker, random.Random(seed))

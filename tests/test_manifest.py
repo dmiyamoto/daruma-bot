@@ -69,6 +69,8 @@ def test_params_match_cli_choices_and_defaults() -> None:
     assert params["scenario"]["default"] == actions["scenario"].default
     assert params["voice"]["flag"] == "--voice"
     assert params["voice"]["default"] is False
+    assert params["face"]["flag"] == "--face" and actions["face"].dest == "face"
+    assert "--realtime" in MANIFEST["command"]
 
 
 def _expand(values: dict[str, object]) -> list[str]:
@@ -83,13 +85,47 @@ def _expand(values: dict[str, object]) -> list[str]:
     return argv
 
 
-def test_default_portal_command_parses_and_runs_simulation(capsys: pytest.CaptureFixture[str]) -> None:
+class RecordingDisplay:
+    def __init__(self) -> None:
+        self.shown: list[str] = []
+        self.disconnected = False
+
+    def set_expression(self, name: str, hold_ms: int = 0) -> str:
+        self.shown.append(name)
+        return "OK"
+
+    def disconnect(self) -> None:
+        self.disconnected = True
+
+
+def test_default_portal_command_runs_paced_simulation_on_face_display(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import daruma_bot.app
+    import daruma_bot.cli
+    from daruma_bot.clock import VirtualClock
+
     defaults = {k: v["default"] for k, v in MANIFEST["params"].items()}
     argv = _expand(defaults)
     args = build_parser().parse_args(argv)
-    assert args.mode == "simulation"
+    assert args.mode == "simulation" and args.realtime and args.face and not args.voice
+
+    display = RecordingDisplay()
+    paced: list[float] = []
+
+    class FastPacedClock(VirtualClock):
+        def __init__(self, start: float = 0.0) -> None:
+            super().__init__(start)
+            paced.append(start)
+
+    monkeypatch.setattr(daruma_bot.cli, "PacedVirtualClock", FastPacedClock)
+    monkeypatch.setattr(daruma_bot.app, "open_display", lambda: display)
+    monkeypatch.setattr(daruma_bot.cli.time, "sleep", lambda s: None)
     assert main(argv) == 0
+    assert paced, "Portal launch must use the real-time paced clock"
     assert "outcome" in capsys.readouterr().out
+    assert display.shown and display.shown[-1] == "SAD"  # final reaction (human win) reached the face
+    assert display.disconnected
 
 
 @pytest.mark.parametrize("mode", ["simulation", "vision"])

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from .clock import VirtualClock
 from .config import GameConfig
-from .effects import LogEffectSink
+from .effects import EffectSink, LogEffectSink, TeeEffectSink
 from .game import Game, Outcome
 from .observation import EyeState, Observation
 from .robot_adapter import FakeRobot
@@ -164,16 +164,28 @@ def run_simulation(
     seed: int = 0,
     *,
     round_timeout_s: float | None = None,
+    clock: VirtualClock | None = None,
+    device_effects: EffectSink | None = None,
 ) -> SimulationResult:
-    """Run one scripted round with no devices."""
+    """Run one scripted round. Motion is always virtual; no servo is ever used.
+
+    Args:
+        scenario: Name in :data:`SCENARIOS`.
+        difficulty: 1..3.
+        seed: Seed for voice-line variants.
+        round_timeout_s: Optional round length override.
+        clock: Virtual clock; pass a ``PacedVirtualClock`` to watch it in real time.
+        device_effects: Optional extra sink (face display / voice) fed alongside the log.
+    """
     spec = SCENARIOS[scenario]
     overrides: dict[str, object] = {}
     if round_timeout_s is not None:
         overrides["round_timeout_s"] = round_timeout_s
     config = GameConfig.for_difficulty(difficulty, **overrides)
-    clock = VirtualClock(start=100.0)
+    clock = clock if clock is not None else VirtualClock(start=100.0)
     game = Game(config)
-    effects = LogEffectSink(random.Random(seed))
+    log_sink = LogEffectSink(random.Random(seed))
+    effects: EffectSink = log_sink if device_effects is None else TeeEffectSink(log_sink, device_effects)
     robot = FakeRobot(clock, **spec.robot)  # type: ignore[arg-type]
 
     effects.play("greet")
@@ -206,7 +218,7 @@ def run_simulation(
         robot_moves=len(robot.moves),
         virtual_travel_s=robot.virtual_travel_s,
         stop_latencies=list(game.stop_latencies),
-        effects=list(effects.played),
+        effects=list(log_sink.played),
         game=game,
         robot=robot,
         runner=runner,
