@@ -1,0 +1,66 @@
+# Development status
+
+Session date: 2026-12-10. Nothing was committed, pushed, installed to Portal, or run on hardware.
+
+## Commands run and results
+
+| Command | Result |
+|---|---|
+| `brew install uv` | uv 0.13.13 (uv was not installed) |
+| `uv init --app --python 3.13` | created `pyproject.toml`, `.python-version`, `src/daruma_bot/` (uv_build) |
+| `uv add palmimo-sdk` then `uv add "palmimo-sdk[hardware,face,speech]>=0.1.5,<0.2" "mediapipe>=1.3,<2"` | `uv.lock` with 50 packages |
+| `uv add --dev pytest ruff` | pytest 9.2.0, ruff 0.17.6 |
+| `uv lock --check`, `uv sync --locked` | consistent |
+| `uv run pytest` | **87 passed** in ~2.9 s |
+| `uv run ruff check .` | All checks passed |
+| `uv run ruff format --check .` | 35 files already formatted |
+| `uv run python main.py` (and all 13 `--scenario` values) | expected outcomes (table below) |
+| `uv run python main.py --mode live` | refused, exit 2 (missing safety acknowledgement flag) |
+| `... --mode live --i-have-completed-the-safety-checklist < /dev/null` | refused, exit 2 (no operator TTY); no device opened |
+| MediaPipe FaceLandmarker on synthetic frames through `MediaPipeFaceMeasurer` | 0 faces, classified UNKNOWN `no_face`; no camera opened |
+
+## Simulation outcomes (difficulty 2, seed 0)
+
+| Scenario | Outcome | Notes |
+|---|---|---|
+| demo | human_win (catches) | 3 catches, 3 progress, 6 bursts |
+| human-win | human_win (catches) | stop dispatched before every "caught" reaction |
+| robot-win | robot_win (goal) | 6 completed episodes |
+| timeout / blink-only | human_win (timeout) | 0 movement |
+| unknown-pause / multiple-faces / stale-frames | paused | 0 movement |
+| unknown-during-move | human_win (catches) | unknown stop counted no catch and no progress |
+| frozen-camera | paused | watchdog stop during the burst, no catch |
+| stop-failure | aborted (stop_ack_timeout) | no further movement |
+| robot-fault | aborted | |
+| calibration-fail | not armed | 0 movement |
+
+Simulated stop latency is the fake robot's configured 50 ms. It says nothing about physical stop latency.
+
+## Implemented
+
+- Pure game state machine (`game.py`): DISARMED → CALIBRATING → READY → WAIT_OPEN / WAIT_CLOSE / MOVING / STOPPING → WIN_HUMAN / WIN_ROBOT, plus PAUSED and ABORTED. Event priority: safety fault > stop/catch > timeout > goal > new move. At most one catch per episode. Terminal states latch, restart is explicit, and a fresh OPEN → CLOSED transition is required after every burst.
+- Movement gate (`safety.py`): requires arming and calibration, an idle robot, fresh single-face CLOSED evidence for 0.5 s, a burst ≤ 0.25 s, enough remaining round time, and episode and motion-time budgets. Rejects stale, future, duplicate and out-of-order observations.
+- Watchdog in `Game.on_tick`, independent of vision: a stream with no fresh frame stops motion. Two seconds of invalid evidence pauses the round, which then needs recalibration and re-arming. A stop not acknowledged within 1.5 s aborts the round.
+- Vision (`vision.py`): SDK `HeadCamera` consumer feeding MediaPipe FaceLandmarker, then EAR, calibration with hysteresis, and fail-closed classification. Multiple faces, no face, small faces, ambiguous eyes and inference errors all give UNKNOWN. Latest-only mailbox; frames are never stored or logged.
+- Robot ports (`robot_adapter.py`): `FakeRobot` (virtual time) and `PalmimoRobot`. `PalmimoRobot` runs one motor thread, a frame-bounded `step()` loop that checks the stop flag and `raise_if_cancelled` every frame, `cancel()` from the game thread, then `stop()` and 0.5 s of IDLE settle frames. A fault latches on any driver error, and overlapping moves fault.
+- Effects (`effects.py`): firmware expressions plus seeded Japanese lines. The worker thread uses a bounded queue that drops the oldest effect, so audio or display failures cannot block the game or delay a stop.
+- CLI (`cli.py`, `main.py`) and device wiring (`app.py`): live mode needs the acknowledgement flag, a TTY, and a typed `ARM` before the servo driver connects (connecting runs the SDK wake glide). Signals use `palmimo_sdk.shutdown.stop_flag_on_signals`, and `shutdown.park()` runs in `finally`.
+- Manifest `palmimo.toml` and `palmimo.toml.i18n.json`, checked against the spec and the CLI by tests.
+
+## Blocked or not done
+
+- **Hardware acceptance (live mode):** not performed, and must not be performed from this session. Unmeasured: stop latency and distance, travel per burst, settle behaviour, thermal state. Live mode stays unvalidated and is not offered in Portal.
+- **Vision on a device:** not run. Unverified: camera rotation, Portal device grants, inference frame rate on the Pi, threshold quality with glasses or poor light.
+- **Portal operator arming:** Portal has no supported in-app operator input, so live motion cannot be offered there (R6).
+- **Portal install:** not performed. The manifest is only validated by local tests against the written spec; the official reference validator is not part of the installed SDK.
+- Countdown speech before the round, and on-screen progress beyond logs, are minimal by design (MVP).
+
+## Manual hardware gate (operator only)
+
+Follow docs/SAFETY.md and the checklist in docs/TESTING.md. In short: an enclosed level floor area with a barrier, a second operator, and the shutdown procedure known in advance. Test motions in the air first. Run `vision` mode and confirm eye states are classified correctly, including with glasses and in poor light. Only then run supervised `live` mode with the smallest motion and measure stop time and distance. Record device, versions, conditions and pass/fail. Never fabricate results.
+
+## Next actions
+
+1. Review the diff, then commit and push (only when the user decides to).
+2. Install to Portal from GitHub (private repo: register a fine-grained read-only token first) and run `simulation`, then `vision`.
+3. Operator-run hardware gate as above; update this file with measured results.

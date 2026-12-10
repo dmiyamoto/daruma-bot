@@ -1,0 +1,43 @@
+[project]
+name = "daruma-bot"
+version = "0.1.0"
+description = "Reverse Red Light, Green Light game for Palmimo: the robot sneaks while you close your eyes."
+readme = "README.md"
+authors = [
+    { name = "dmiyamoto", email = "m2985.damiyamoto@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "mediapipe>=1.3,<2",
+    "palmimo-sdk[face,hardware,speech]>=0.1.5,<0.2",
+]
+
+[project.scripts]
+daruma-bot = "daruma_bot.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "BLE", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+# Player-facing Japanese lines use full-width punctuation on purpose.
+"src/daruma_bot/effects.py" = ["RUF001"]
+# O / C / U are the conventional short names for eye states in test tables.
+"tests/*" = ["E741"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

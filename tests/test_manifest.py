@@ -1,0 +1,116 @@
+"""palmimo.toml follows docs app-manifest.md (schema 1) and matches the CLI."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from daruma_bot.cli import build_parser, main
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = tomllib.loads((ROOT / "palmimo.toml").read_text(encoding="utf-8"))
+ALLOWED_TOP = {"schema", "name", "description", "command", "url", "thumbnail", "tags", "devices", "env", "params"}
+PARAM_KEYS = {
+    "string": {"type", "default", "description", "pattern", "max_length"},
+    "int": {"type", "default", "description", "min", "max"},
+    "float": {"type", "default", "description", "min", "max"},
+    "enum": {"type", "choices", "default", "description"},
+    "bool": {"type", "default", "description", "flag"},
+}
+
+
+def test_manifest_top_level() -> None:
+    assert MANIFEST["schema"] == 1
+    assert set(MANIFEST) <= ALLOWED_TOP
+    assert MANIFEST["name"] == "daruma-bot"
+    assert re.fullmatch(r"[a-z][a-z0-9-]{0,39}", MANIFEST["name"])
+    assert 1 <= len(MANIFEST["description"]) <= 200
+    assert set(MANIFEST["devices"]) <= {"camera", "audio", "motor_display"}
+    assert {"camera", "motor_display"} <= set(MANIFEST["devices"])
+    assert "env" not in MANIFEST  # no secrets / API keys
+
+
+def test_params_are_valid() -> None:
+    for name, spec in MANIFEST["params"].items():
+        assert re.fullmatch(r"[a-z][a-z0-9_]{0,31}", name)
+        assert set(spec) <= PARAM_KEYS[spec["type"]], name
+        if spec["type"] == "enum":
+            assert spec["default"] in spec["choices"]
+        if spec["type"] == "int":
+            assert isinstance(spec["default"], int) and spec["min"] <= spec["default"] <= spec["max"]
+        if spec["type"] == "bool":
+            assert f"{{{name}}}" in MANIFEST["command"]  # bool placeholder is a whole element
+
+
+def test_command_placeholders_declared() -> None:
+    placeholders = set(re.findall(r"\{([^}]*)\}", " ".join(MANIFEST["command"])))
+    assert placeholders <= set(MANIFEST["params"]) | {"host", "app_dir"}
+    assert MANIFEST["command"][:2] == ["python", "main.py"]
+
+
+def _actions():
+    return {a.dest: a for a in build_parser()._actions}
+
+
+def test_params_match_cli_choices_and_defaults() -> None:
+    actions = _actions()
+    params = MANIFEST["params"]
+    assert set(params["mode"]["choices"]) <= set(actions["mode"].choices)
+    assert "live" not in params["mode"]["choices"]  # Portal never offers live motion
+    assert params["mode"]["default"] == actions["mode"].default == "simulation"
+    assert set(actions["difficulty"].choices) == set(
+        range(params["difficulty"]["min"], params["difficulty"]["max"] + 1)
+    )
+    assert params["difficulty"]["default"] == actions["difficulty"].default
+    assert set(params["scenario"]["choices"]) == set(actions["scenario"].choices)
+    assert params["scenario"]["default"] == actions["scenario"].default
+    assert params["voice"]["flag"] == "--voice"
+    assert params["voice"]["default"] is False
+
+
+def _expand(values: dict[str, object]) -> list[str]:
+    argv: list[str] = []
+    for element in MANIFEST["command"][2:]:
+        m = re.fullmatch(r"\{(\w+)\}", element)
+        if m and MANIFEST["params"][m.group(1)]["type"] == "bool":
+            if values[m.group(1)]:
+                argv.append(MANIFEST["params"][m.group(1)]["flag"])
+            continue
+        argv.append(re.sub(r"\{(\w+)\}", lambda mm: str(values[mm.group(1)]), element))
+    return argv
+
+
+def test_default_portal_command_parses_and_runs_simulation(capsys: pytest.CaptureFixture[str]) -> None:
+    defaults = {k: v["default"] for k, v in MANIFEST["params"].items()}
+    argv = _expand(defaults)
+    args = build_parser().parse_args(argv)
+    assert args.mode == "simulation"
+    assert main(argv) == 0
+    assert "outcome" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mode", ["simulation", "vision"])
+def test_every_portal_mode_parses(mode: str) -> None:
+    values = {k: v["default"] for k, v in MANIFEST["params"].items()}
+    values.update(mode=mode, voice=True)
+    args = build_parser().parse_args(_expand(values))
+    assert args.mode == mode and args.voice is True
+
+
+def test_live_requires_acknowledgement() -> None:
+    assert main(["--mode", "live"]) == 2
+
+
+def test_i18n_companion_keys() -> None:
+    import json
+
+    data = json.loads((ROOT / "palmimo.toml.i18n.json").read_text(encoding="utf-8"))
+    assert data["schema"] == 1
+    allowed = {"description"} | {f"params.{p}" for p in MANIFEST["params"]}
+    for locale, messages in data["translations"].items():
+        assert re.fullmatch(r"[a-z]{2,3}(-[a-z0-9]+)*", locale)
+        assert set(messages) <= allowed
+        assert all(0 < len(v) <= 200 for v in messages.values())
