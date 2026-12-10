@@ -42,70 +42,92 @@ def _inside(p: Point, polygon: list[Point]) -> bool:
     )
 
 
-def _eye_points(eye: tuple[Point, ...]) -> tuple[Point, ...]:
-    # Include eye corners and center, rather than accepting a hand near the face.
+def _center(eye: tuple[Point, ...]) -> Point:
     a, b = eye[0], eye[3]
-    return a, b, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    return (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+
+
+def _expand(polygon: list[Point], scale: float) -> list[Point]:
+    """Grow a hand outline about its centroid (fingers rarely sit exactly over the eye)."""
+    cx = sum(p[0] for p in polygon) / len(polygon)
+    cy = sum(p[1] for p in polygon) / len(polygon)
+    return [(cx + (x - cx) * scale, cy + (y - cy) * scale) for x, y in polygon]
 
 
 @dataclass
 class CoverTracker:
-    """Infer cover from hand/eye overlap, never from missing facial landmarks alone.
+    """Infer hand cover over the player's eyes; missing facial landmarks alone are never cover.
 
-    If a hand occludes the face detector, reuse a recent unobstructed eye anchor
-    for at most 1.2 s. Expiry, multiple faces and partial cover yield UNKNOWN.
-    The same player must stay still; this is 2-D evidence, not depth sensing.
+    During play the player's face is expected to be hidden by their hands. The
+    eye positions from the last uncovered frame (the anchor) are therefore
+    remembered, and a frame with no visible face counts as CLOSED when hands are
+    detected over both remembered eye centres. The anchor has no age limit
+    while the player keeps covering or stays visible; it expires after
+    ``max_idle_s`` with neither a face nor covering hands (the player left), and
+    is dropped on multiple faces. The game still requires an OPEN frame before
+    every new closure, so the anchor is refreshed between bursts.
+
+    This is 2-D evidence, not depth sensing: the player must keep their head
+    still while covering.
     """
 
     anchor: Eyes | None = None
     anchor_at: float = -math.inf
-    max_anchor_age_s: float = 1.2
+    last_evidence_at: float = -math.inf
+    max_idle_s: float = 5.0
     min_span_px: float = 20.0
+    hand_margin: float = 1.25
+    max_shift_ratio: float = 0.5
+
+    def _covered(self, eyes: Eyes, polygons: list[list[Point]]) -> list[bool]:
+        grown = [_expand(poly, self.hand_margin) for poly in polygons]
+        return [any(_inside(_center(eye), poly) for poly in grown) for eye in eyes]
 
     def classify(
         self, now: float, face_count: int, eyes: Eyes | None, hands: Sequence[Sequence[Point]]
     ) -> tuple[EyeState, str]:
+        """Return (state, reason) for one frame."""
         if face_count > 1:
             self.anchor = None
             return EyeState.UNKNOWN, "multiple_faces"
-        polygons = [hull(hand) for hand in hands]
-        if any(len(p) < 3 for p in polygons):
-            self.anchor = None
-            return EyeState.UNKNOWN, "invalid_hand"
+        polygons = [poly for poly in (hull(hand) for hand in hands) if len(poly) >= 3]
         if eyes is not None:
             if (
                 not all(math.isfinite(v) for eye in eyes for p in eye for v in p)
                 or math.dist(eyes[0][0], eyes[1][3]) < self.min_span_px
             ):
-                self.anchor = None
                 return EyeState.UNKNOWN, "face_too_small"
-            target = eyes
-        elif self.anchor is not None and 0 <= now - self.anchor_at <= self.max_anchor_age_s:
-            target = self.anchor
-        else:
-            self.anchor = None
-            return EyeState.UNKNOWN, "no_recent_face"
-        hits = [any(_inside(p, poly) for poly in polygons) for eye in target for p in _eye_points(eye)]
-        if all(hits):
-            # Require a previously visible player, even when the face model predicts
-            # landmarks through an occluder. A newly appearing hand cannot arm motion.
-            if self.anchor is None:
+            covered = self._covered(eyes, polygons)
+            if not any(covered):
+                self.anchor, self.anchor_at, self.last_evidence_at = eyes, now, now
+                return EyeState.OPEN, "eyes_uncovered"
+            if not all(covered):
+                return EyeState.UNKNOWN, "partial_cover"
+            # The face model can still predict landmarks through the hands.
+            target_ok = self._anchor_matches(eyes)
+            if target_ok is None:
                 return EyeState.UNKNOWN, "no_uncovered_anchor"
-            # Reject a sudden face relocation rather than trusting a new subject.
-            if eyes is not None and math.dist(eyes[0][0], self.anchor[0][0]) > 0.35 * math.dist(
-                self.anchor[0][0], self.anchor[1][3]
-            ):
+            if not target_ok:
                 self.anchor = None
                 return EyeState.UNKNOWN, "face_shifted"
-            if now - self.anchor_at > self.max_anchor_age_s:
-                self.anchor = None
-                return EyeState.UNKNOWN, "anchor_expired"
+            self.last_evidence_at = now
             return EyeState.CLOSED, "hands_cover_both_eyes"
-        if any(hits):
+        # Face hidden: expected while the player covers their eyes.
+        if self.anchor is None:
+            return EyeState.UNKNOWN, "no_uncovered_anchor"
+        covered = self._covered(self.anchor, polygons) if polygons else [False, False]
+        if all(covered):
+            self.last_evidence_at = now
+            return EyeState.CLOSED, "hands_cover_eyes_face_hidden"
+        if now - self.last_evidence_at > self.max_idle_s:
+            self.anchor = None
+            return EyeState.UNKNOWN, "anchor_expired"
+        if any(covered):
             return EyeState.UNKNOWN, "partial_cover"
-        if face_count == 1 and eyes is not None:
-            self.anchor = eyes
-            self.anchor_at = now
-            return EyeState.OPEN, "eyes_uncovered"
-        self.anchor = None
-        return EyeState.UNKNOWN, "face_not_visible"
+        return EyeState.UNKNOWN, "face_not_visible" if not polygons else "hands_not_over_eyes"
+
+    def _anchor_matches(self, eyes: Eyes) -> bool | None:
+        if self.anchor is None:
+            return None
+        span = math.dist(self.anchor[0][0], self.anchor[1][3])
+        return math.dist(_center(eyes[0]), _center(self.anchor[0])) <= self.max_shift_ratio * span

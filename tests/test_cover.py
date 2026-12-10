@@ -36,15 +36,56 @@ def test_partial_cover_and_hands_elsewhere():
     assert tracker.classify(0.2, 1, EYES, [hand(15, 75, 70, 90)])[0] is EyeState.OPEN
 
 
-def test_missing_face_requires_current_hands_and_recent_anchor():
+def test_hidden_face_with_hands_over_remembered_eyes_is_closed_for_long_covers():
+    """Device log 2026-12-10 16:34: faces=0 hands=2 while covering is the normal play state."""
     tracker = CoverTracker()
     both = [hand(15, 35), hand(55, 75)]
-    assert tracker.classify(0, 0, None, both)[0] is EyeState.UNKNOWN
+    assert tracker.classify(0, 0, None, both) == (EyeState.UNKNOWN, "no_uncovered_anchor")
     tracker.classify(0.1, 1, EYES, [])
-    assert tracker.classify(0.8, 0, None, both)[0] is EyeState.CLOSED
-    assert tracker.classify(1.4, 0, None, both)[0] is EyeState.UNKNOWN
-    tracker.classify(1.5, 1, EYES, [])
-    assert tracker.classify(1.6, 0, None, [])[0] is EyeState.UNKNOWN
+    for t in (0.5, 1.4, 3.0, 10.0):  # no age limit while the cover continues
+        assert tracker.classify(t, 0, None, both) == (EyeState.CLOSED, "hands_cover_eyes_face_hidden")
+    assert tracker.classify(10.1, 1, EYES, []) == (EyeState.OPEN, "eyes_uncovered")
+
+
+def test_hidden_face_without_covering_hands_is_unknown_never_closed():
+    tracker = CoverTracker()
+    tracker.classify(0, 1, EYES, [])
+    assert tracker.classify(0.1, 0, None, []) == (EyeState.UNKNOWN, "face_not_visible")
+    assert tracker.classify(0.2, 0, None, [hand(100, 120, 80, 100)]) == (EyeState.UNKNOWN, "hands_not_over_eyes")
+    assert tracker.classify(0.3, 0, None, [hand(15, 35)]) == (EyeState.UNKNOWN, "partial_cover")
+
+
+def test_one_bad_frame_does_not_drop_the_anchor():
+    # Old tracker: a single frame with the hands off the eye points cleared the anchor,
+    # so the rest of the cover became "no_recent_face". Now the cover simply resumes.
+    tracker = CoverTracker()
+    both = [hand(15, 35), hand(55, 75)]
+    tracker.classify(0, 1, EYES, [])
+    assert tracker.classify(0.3, 0, None, both)[0] is EyeState.CLOSED
+    assert tracker.classify(0.4, 0, None, [])[0] is EyeState.UNKNOWN
+    assert tracker.classify(0.5, 0, None, both)[0] is EyeState.CLOSED
+
+
+def test_anchor_expires_when_player_is_gone():
+    tracker = CoverTracker()
+    both = [hand(15, 35), hand(55, 75)]
+    tracker.classify(0, 1, EYES, [])
+    assert tracker.classify(6.0, 0, None, []) == (EyeState.UNKNOWN, "anchor_expired")
+    assert tracker.classify(6.1, 0, None, both) == (EyeState.UNKNOWN, "no_uncovered_anchor")
+
+
+def test_hands_slightly_off_eye_centre_still_count():
+    tracker = CoverTracker()
+    tracker.classify(0, 1, EYES, [])
+    # Hand outlines end 2 px short of each eye centre; the margin absorbs it.
+    assert tracker.classify(0.1, 0, None, [hand(5, 23), hand(45, 63)])[0] is EyeState.CLOSED
+
+
+def test_visible_face_far_from_anchor_with_hands_is_rejected():
+    tracker = CoverTracker()
+    tracker.classify(0, 1, EYES, [])
+    moved = tuple(tuple((x + 40, y) for x, y in eye) for eye in EYES)
+    assert tracker.classify(0.1, 1, moved, [hand(50, 120)]) == (EyeState.UNKNOWN, "face_shifted")
 
 
 def test_multiple_faces_invalidate_anchor():
@@ -147,3 +188,33 @@ def test_forward_adapter_calls_sdk_facade_and_stops(monkeypatch):
         assert facade.history[-1] == "idle"
     finally:
         adapter.close()
+
+
+def test_long_face_hidden_cover_completes_a_full_burst_and_scores(h):
+    """At the device's ~10 fps, a 2.2 s cover with the face hidden finishes one 1.4 s burst."""
+    from daruma_bot.game import RequestStop, StartMove
+
+    source = CameraEyeSource(None, None)
+    tracker = CoverTracker()
+    both = [hand(15, 35), hand(55, 75)]
+    stops: list[RequestStop] = []
+
+    def feed(face_count, eyes, hands):
+        h.clock.advance(0.1)
+        now = h.clock.now()
+        state, reason = tracker.classify(now, face_count, eyes, hands)
+        source._latest = FaceMeasurement(now, face_count, cover_state=state, cover_reason=reason)
+        out = h.game.on_observation(source.poll(now)[0], now)
+        h._apply(out)
+        out += h.tick()
+        stops.extend(i for i in out if isinstance(i, RequestStop))
+
+    for _ in range(3):
+        feed(1, EYES, [])
+    for _ in range(22):
+        feed(0, None, both)
+        if h.game.phase.value == "stopping":
+            h.ack_stop()
+    assert h.count(StartMove) == 1
+    assert [s.reason for s in stops] == ["burst_done"]
+    assert h.game.progress == 1

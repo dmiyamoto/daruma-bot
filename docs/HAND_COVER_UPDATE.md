@@ -54,13 +54,28 @@ SDK dry-run through `PalmimoRobot` (compute-only, not hardware):
 
 Not measured: physical travel per burst and stopping distance.
 
-Gameplay consequence: progress counts only when the whole burst completes with the eyes covered. Keep both eyes covered for about 2 s (0.5 s hold plus 1.4 s). If the face detector loses the face while hands cover it, the recent-anchor rule allows at most 1.2 s. The evidence then becomes UNKNOWN, which stops the burst without progress. Check `event=stopped reason=` in the log.
+Gameplay consequence: progress counts only when the whole burst completes with the eyes covered. Keep both eyes covered for about 2 s (0.5 s hold plus 1.4 s). A frame where the hands leave the remembered eye position is UNKNOWN and stops the burst without progress. Check `event=stopped reason=` in the log.
+
+## Face hidden during play is the normal covered state (device log 2026-12-10 16:33)
+
+The log showed the cover breaking down every time:
+- While both hands covered the eyes, the face detector lost the face (`faces=0 hands=2`). The old tracker trusted the last eye position for at most 1.2 s.
+- It also dropped that position on any single frame where the hand outline missed one of the six eye points. Such frames were logged as `face_not_visible` or `partial_cover`. Every later frame was then `no_recent_face`.
+- Result: `episodes=0` in every round, then `paused reason=invalid_evidence` 2 s later. The 1.2 s limit also made a 1.4 s burst impossible to finish.
+
+On the owner's instruction, a hidden face is now the expected state after the game starts:
+- `hands_cover_eyes_face_hidden` = CLOSED when hands cover both eye centres remembered from the last uncovered frame. There is no time limit while the cover continues.
+- A short gap in hand detection gives one UNKNOWN frame and no longer wipes the anchor.
+- The hand outline is grown by 25 % about its centroid, because fingers rarely sit exactly over the eye.
+- Only both eye centres are tested, instead of all six corner and centre points.
+- The anchor expires after 5 s with neither a face nor covering hands (player gone). It is also dropped on multiple faces, and when a visible face is more than half an eye-span from the anchor while hands cover it (`face_shifted`).
+- Still UNKNOWN, never CLOSED: no hands (`face_not_visible`), hands elsewhere (`hands_not_over_eyes`), one eye covered (`partial_cover`), no anchor yet (`no_uncovered_anchor`).
 
 ## Semantics
 
 - `open` = eyes not covered by detected hands; blinking or closing the eyelids alone does not trigger a move.
 - `closed` = both eye regions positively overlap the detected hand outlines (one or two hands). This is an approximate 2-D heuristic, not reliable proof that vision is blocked.
-- `unknown` = partial cover, stale or missing evidence, multiple faces, inference error or expired anchor. Stop and do not move. With full occlusion of the face detector, a recent visible eye anchor may be used for at most 1.2 s with positive hand evidence. Uncover between attempts. The anchor expires rather than trusting an indefinite occlusion. Do not move the head during cover.
+- `unknown` = partial cover, stale or missing evidence, multiple faces, inference error or expired anchor. Stop and do not move. With full occlusion of the face detector, the eye anchor from the last uncovered frame is used while hands keep covering it (see the section above). Uncover between attempts. Do not move the head during cover.
 - The existing safety gate requires 0.5 s continuous fresh cover evidence, a 150 ms freshness watchdog and a 1.4 s max movement burst (raised from 0.25 s on owner request, see below). Uncover or uncertainty revokes motion immediately in software; SDK neutral settling is not instantaneous physical stopping. The robot does not drive continuously while eyes are covered; repeat uncover/cover to progress.
 - Face+hand inference stays on the device. No raw images are written. The version-pinned hand model URL is from Google MediaPipe; checksum matches published provenance at https://github.com/vercel-labs/vgpu/blob/canary/apps/docs/public/models/mediapipe-hands/provenance.md. The model download was not possible in the source-edit environment.
 
