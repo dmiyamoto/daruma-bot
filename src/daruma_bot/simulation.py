@@ -94,7 +94,7 @@ def _catch() -> list[Segment]:
 
 def _sneak() -> list[Segment]:
     # Close long enough for the full burst and stop to finish, then open.
-    return [(0.6, OPEN), (1.2, CLOSED)]
+    return [(0.6, OPEN), (2.2, CLOSED)]  # 0.5 s hold + 1.4 s burst + stop + margin
 
 
 @dataclass(frozen=True)

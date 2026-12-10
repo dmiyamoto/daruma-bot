@@ -69,7 +69,7 @@ def test_logs_prove_stop_before_reaction() -> None:
         assert s < c
     # Every move is bounded and never overlaps another.
     moves = [x for x in dispatched if isinstance(x, StartMove)]
-    assert all(m.duration_s <= 0.25 for m in moves)
+    assert all(m.duration_s <= result.game.config.safety.max_burst_s for m in moves)
 
 
 def test_no_movement_after_terminal_outcome() -> None:

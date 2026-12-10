@@ -228,3 +228,110 @@ def test_probe_refuses_latched_hardware_error(monkeypatch) -> None:
 def test_probe_refuses_hot_servos(monkeypatch) -> None:
     with pytest.raises(app.ServoPreflightError, match="too hot"):
         run_probe(monkeypatch, [{"temperature": {"leg_2_pitch1": 72}}])
+
+
+def test_portal_pause_keeps_servos_and_camera_until_game_over(monkeypatch) -> None:
+    """A paused round resumes in the same process; servos are parked only when the game ends."""
+    from contextlib import contextmanager
+
+    from daruma_bot.config import GameConfig
+    from daruma_bot.game import Outcome, Phase
+
+    events: list[str] = []
+
+    class Camera:
+        def __init__(self, cfg) -> None:
+            events.append("camera_open")
+
+        def close(self) -> None:
+            events.append("camera_close")
+
+    @contextmanager
+    def stop_flag_on_signals(stop):
+        yield lambda: False
+
+    fake = SimpleNamespace(
+        HeadCamera=Camera,
+        HeadCameraConfig=lambda **kw: kw,
+        shutdown=SimpleNamespace(
+            StopRequest=object,
+            stop_flag_on_signals=stop_flag_on_signals,
+            park=lambda robot, **k: events.append("park"),
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "palmimo_sdk", fake)
+    monkeypatch.setenv("PALMIMO_APP_ID", "dmiyamoto.daruma-bot")
+    monkeypatch.setattr(app, "_interactive", lambda: False)
+    monkeypatch.setattr(app, "ensure_model", lambda path, **kw: path)
+    monkeypatch.setattr(app, "MediaPipeFaceMeasurer", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(app, "open_display", lambda: None)
+    monkeypatch.setattr(app, "open_speaker", lambda *a, **k: None)
+    monkeypatch.setattr(app, "CameraEyeSource", lambda cam, m: SimpleNamespace(start=lambda: None))
+    monkeypatch.setattr(app, "wait_for_camera", lambda source, clock: True)
+    monkeypatch.setattr(app, "MonotonicClock", lambda: VirtualClock(start=0.0))
+    monkeypatch.setattr(app.time, "sleep", lambda s: None)
+
+    class Robot:
+        def request_stop(self, reason) -> None: ...
+
+        def close(self) -> None:
+            events.append("robot_close")
+
+        def poll(self):
+            from daruma_bot.game import RobotState, RobotStatus
+
+            return RobotStatus(RobotState.IDLE, None)
+
+    def connect(max_burst_s, gait):
+        events.append("wake")
+        return "palmimo", Robot()
+
+    def calibrate(game, *a, **k):
+        events.append("calibrate")
+        game.begin_calibration(0.0)
+        game.finish_calibration(True, 0.0)
+        return True
+
+    rounds = iter(["pause", "pause", "win"])
+
+    class Runner:
+        def __init__(self, game, *a, **k) -> None:
+            self.game = game
+
+        def dispatch(self, intents) -> None: ...
+
+        def run(self, max_s=None) -> None:
+            what = next(rounds)
+            events.append(f"round:{what}")
+            if what == "pause":
+                self.game._pause(1.0)
+            else:
+                self.game.phase = Phase.WIN_HUMAN
+                self.game.outcome = Outcome.HUMAN_WIN
+
+    monkeypatch.setattr(app, "_connect_live_robot", connect)
+    monkeypatch.setattr(app, "calibrate_with_retries", calibrate)
+    monkeypatch.setattr(app, "RoundRunner", Runner)
+    code = app.run_device_mode(
+        "live",
+        GameConfig.for_difficulty(2),
+        seed=1,
+        voice=False,
+        model_path=app.Path("face.task"),
+        allow_model_download=False,
+        live_ack=True,
+    )
+    assert code == 0
+    assert events == [
+        "camera_open",
+        "wake",  # servos connected once
+        "calibrate",
+        "round:pause",
+        "calibrate",  # resumed without disconnecting
+        "round:pause",
+        "calibrate",
+        "round:win",
+        "robot_close",  # only after the game is over
+        "park",
+        "camera_close",
+    ]

@@ -44,11 +44,11 @@ class SafetyLimits:
 
     closure_hold_s: float = 0.5
     max_frame_age_s: float = 0.15
-    max_burst_s: float = 0.25
+    max_burst_s: float = 1.4
     stop_ack_timeout_s: float = 1.5
     unknown_pause_s: float = 2.0
     max_episodes_per_round: int = 12
-    max_motion_s_per_round: float = 3.0
+    max_motion_s_per_round: float = 17.0
     future_tolerance_s: float = 0.005
 
 
@@ -69,7 +69,7 @@ class GameConfig:
     catch_limit: int = 3
     goal_episodes: int = 6
     round_timeout_s: float = 45.0
-    burst_s: float = 0.25
+    burst_s: float = 1.4
     safety: SafetyLimits = SafetyLimits()
 
     def __post_init__(self) -> None:

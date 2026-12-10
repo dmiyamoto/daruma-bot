@@ -8,7 +8,7 @@ This document supersedes older statements that Portal cannot offer live mode, th
 2. Apply the source update, run `uv sync`, `uv run pytest`, `uv run ruff check .`, commit and push after review. Update the installed app from Portal (stop it before update). Verify the installed commit. Portal can retain old parameter values: explicitly save the new ones.
 3. Choose `camera-check`, save and start. The initial online run downloads and SHA-256 verifies the pinned face and hand `.task` models into the app user's cache. Hold your face still and large enough in the frame. With hands away, expect `cover=open cover_reason=eyes_uncovered`; cover both eyes completely for about 0.7–1 second, expect `cover=closed cover_reason=hands_cover_both_eyes`; uncover, expect `cover=open`. Partial cover, missing evidence, multiple faces or an old anchor yields unknown. Logs aggregate frames once per second; look at `states` as well as the last state. If `infer_ms` / `max_age_ms` consistently exceed 150 ms, no movement should be allowed; investigate inference performance rather than relaxing the watchdog.
 4. Choose `vision` and repeat gestures. Expect `calibration_result ok=True`, `eyes_open_ready`, `move_started` and `stop_requested` on uncover, with virtual movement only. Keep face uncovered for calibration and until the round starts.
-5. Only after the safety checklist and dry-run checks are complete, choose `live`, `live_ack=true`, `gait=forward`, save and manually start. Never enable auto-start. Use the enclosed area and second operator. After calibration and a five-second cancelable countdown, the SDK connects the servos and stands up. The game requires a fresh uncovered frame before allowing a sustained hand cover to start movement. Verify `event=startup mode=live`, `event=servo_connected gait=forward`, `event=motor_burst_started`, and `event=motor_burst_finished ... step_calls=N`. These are software command logs, not proof of displacement or physical stop latency. Observe actual feet and verify stopping distance. If movement is abnormal, stop via Portal and use the manufacturer-approved emergency shutdown procedure. Do not increase the burst limit before measuring the device.
+5. Only after the safety checklist and dry-run checks are complete, choose `live`, `live_ack=true`, `gait=forward`, save and manually start. Never enable auto-start. Use the enclosed area and second operator. After calibration and a five-second cancelable countdown, the SDK connects the servos and stands up. The game requires a fresh uncovered frame before allowing a sustained hand cover to start movement. Verify `event=startup mode=live`, `event=servo_connected gait=forward`, `event=motor_burst_started`, and `event=motor_burst_finished ... step_calls=N`. These are software command logs, not proof of displacement or physical stop latency. Observe actual feet and verify stopping distance. If movement is abnormal, stop via Portal and use the manufacturer-approved emergency shutdown procedure. The burst limit was raised to 1.4 s on owner request before device measurement (see below). Measure stopping time and distance with the legs lifted first.
 6. In CLI, live still requires the explicit `--i-have-completed-the-safety-checklist` flag plus a typed ARM in a terminal. Portal live uses its launch-time acknowledgement instead of terminal input; a persisted acknowledgement is not a substitute for performing the safety check before every launch.
 
 ## Live start-up order and wake failures (device log 2026-12-10 14:47)
@@ -32,12 +32,36 @@ Sources: the devkit `doc/ja/guides/motion-development-guide.md`, the README.ja s
 - Operator rules from the README still apply: test motions with the legs lifted first; keep fingers away from the legs and neck while torque is on; a closed program does not mean the servos are limp, so unplug the AC adapter to make the robot safe.
 - Not implemented: temperature monitoring during a round. Temperature is only checked at start.
 
+## Servos and camera stay up for the whole game (device report 2026-12-10)
+
+Problem: in Portal (non-interactive), any round end made the app exit, and that included a pause. The camera was closed and the servos parked (torque off) right after the first detections. A pause happens after 2 s of UNKNOWN evidence in the wait phases, for example when a hand cover hides the face longer than the 1.2 s anchor.
+
+Now a pause keeps the servo connection, standing pose and camera, and logs `event=round_pause_hold`. The app waits for one visible uncovered face, recalibrates and resumes the same round (`event=round_resumed`, catches and progress kept). Motion still needs a fresh uncovered frame and then 0.5 s of positive cover.
+
+The robot is parked and the camera closed only when the game ends: human win, robot win, timeout or abort, or when the player does not return within the calibration retries (3 attempts of up to 30 s face search each), or on Portal Stop. Faults still end the game (no automatic resume after a fault). While paused, the robot holds its standing pose with torque on; the README temperature guidance applies.
+
+## Burst length raised to 1.4 s (owner request, 2026-12-10)
+
+The owner reported that leg motion was never visible. A 0.25 s burst covers only about 18 % of a `forward` gait cycle (SDK default `gait_speed` 0.012 per frame at 60 fps, so a cycle is about 1.39 s) and about 7 % for `creep`. After that, `stop()` returns the legs to neutral.
+
+On the owner's explicit instruction, the limits are now `burst_s` = `max_burst_s` = 1.4 s, one forward cycle. The per-round motion budget is 17 s, which covers the 12-episode cap. Without the change, the old 3 s budget would block the goals.
+
+SDK dry-run through `PalmimoRobot` (compute-only, not hardware):
+- forward: 114 frames including the settle, ticks 1497..2599, max 136 ticks between frames.
+- creep: ticks 1465..2631, max 167 ticks between frames.
+- Both stay inside 200..3900.
+- A stop requested mid-burst still ends the stepping on the next frame; the adapter reports IDLE 0.50 s later, after the settle frames.
+
+Not measured: physical travel per burst and stopping distance.
+
+Gameplay consequence: progress counts only when the whole burst completes with the eyes covered. Keep both eyes covered for about 2 s (0.5 s hold plus 1.4 s). If the face detector loses the face while hands cover it, the recent-anchor rule allows at most 1.2 s. The evidence then becomes UNKNOWN, which stops the burst without progress. Check `event=stopped reason=` in the log.
+
 ## Semantics
 
 - `open` = eyes not covered by detected hands; blinking or closing the eyelids alone does not trigger a move.
 - `closed` = both eye regions positively overlap the detected hand outlines (one or two hands). This is an approximate 2-D heuristic, not reliable proof that vision is blocked.
 - `unknown` = partial cover, stale or missing evidence, multiple faces, inference error or expired anchor. Stop and do not move. With full occlusion of the face detector, a recent visible eye anchor may be used for at most 1.2 s with positive hand evidence. Uncover between attempts. The anchor expires rather than trusting an indefinite occlusion. Do not move the head during cover.
-- The existing safety gate requires 0.5 s continuous fresh cover evidence, a 150 ms freshness watchdog and 0.25 s max movement burst. Uncover or uncertainty revokes motion immediately in software; SDK neutral settling is not instantaneous physical stopping. The robot does not drive continuously while eyes are covered; repeat uncover/cover to progress.
+- The existing safety gate requires 0.5 s continuous fresh cover evidence, a 150 ms freshness watchdog and a 1.4 s max movement burst (raised from 0.25 s on owner request, see below). Uncover or uncertainty revokes motion immediately in software; SDK neutral settling is not instantaneous physical stopping. The robot does not drive continuously while eyes are covered; repeat uncover/cover to progress.
 - Face+hand inference stays on the device. No raw images are written. The version-pinned hand model URL is from Google MediaPipe; checksum matches published provenance at https://github.com/vercel-labs/vgpu/blob/canary/apps/docs/public/models/mediapipe-hands/provenance.md. The model download was not possible in the source-edit environment.
 
 References: https://docs.palmimo.dev/reference/api-reference/ ; https://docs.palmimo.dev/reference/app-manifest/ ; https://docs.palmimo.dev/reference/motions/ ; https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker

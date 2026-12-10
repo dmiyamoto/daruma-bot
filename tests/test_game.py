@@ -143,7 +143,7 @@ def test_future_timestamp_is_rejected(h: Harness) -> None:
 
 def test_continued_closed_after_burst_needs_open_then_closure(h: Harness) -> None:
     start_burst(h)
-    h.hold(C, 0.3)  # burst ends (0.25 s) while eyes stay closed
+    h.hold(C, h.game.config.burst_s + 0.05)  # burst ends while eyes stay closed
     assert h.game.phase is Phase.STOPPING
     h.ack_stop()
     assert h.game.progress == 1
@@ -156,7 +156,7 @@ def test_continued_closed_after_burst_needs_open_then_closure(h: Harness) -> Non
 
 def test_timeout_during_move_stops_then_human_wins() -> None:
     h = make_harness(round_timeout_s=10.0)
-    h.hold(O, 9.0)
+    h.hold(O, 8.0)  # leaves 2.0 s, enough for one 1.4 s burst to start
     h.hold(C, 0.55)
     assert h.game.phase is Phase.MOVING
     h.clock.advance(10.0 - h.game.round_elapsed(h.clock.now()))
@@ -178,7 +178,7 @@ def test_move_not_started_if_burst_exceeds_remaining_time() -> None:
 def test_goal_and_catch_same_episode_catch_wins() -> None:
     h = make_harness(goal_episodes=1)
     start_burst(h)
-    h.hold(C, 0.3)  # burst_done stop requested, goal would be reached on ack
+    h.hold(C, h.game.config.burst_s + 0.05)  # burst_done stop requested, goal would be reached on ack
     h.observe(O)  # seen while still stopping
     out = h.ack_stop()
     assert h.game.catches == 1 and h.game.progress == 0

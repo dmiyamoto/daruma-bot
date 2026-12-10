@@ -532,12 +532,23 @@ def run_device_mode(
                 runner.dispatch(game.start_round(clock.now()))
                 runner.run(max_s=config.round_timeout_s + 30.0)
                 _report(game)
-                if not _interactive() or stop_requested():
+                if stop_requested():
                     break
                 if game.phase is Phase.PAUSED:
-                    if _ask("Round paused. Type RESUME to recalibrate and continue: ") != "RESUME":
-                        break
+                    # A pause is not the end of the game: the robot is already stopped, and the
+                    # servos stay connected and the camera keeps running. Resume needs a visible
+                    # uncovered face (calibration), then a fresh uncovered frame before any cover
+                    # can start motion again. If the player does not come back within the
+                    # calibration retries (about 100 s), the game ends and the robot is parked.
+                    log.info(
+                        "event=round_pause_hold note='servos stay connected and camera stays on; "
+                        "show your uncovered face to resume' catches=%d progress=%d",
+                        game.catches,
+                        game.progress,
+                    )
                     continue
+                if not _interactive():
+                    break  # game over (win, loss or abort): Portal runs one game per launch
                 if _ask("Type AGAIN for a new round (anything else quits): ") != "AGAIN":
                     break
                 game.reset(clock.now())
