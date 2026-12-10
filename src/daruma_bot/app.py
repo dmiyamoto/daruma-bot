@@ -166,6 +166,49 @@ def calibrate(
     return ok
 
 
+def wait_for_face(
+    source: CameraEyeSource,
+    effects: EffectSink,
+    clock: MonotonicClock,
+    *,
+    timeout_s: float = 30.0,
+    hold_s: float = 0.5,
+    stop_requested: Callable[[], bool] = lambda: False,
+) -> bool:
+    """Wait until exactly one face is seen continuously for *hold_s* before calibrating.
+
+    Without this, calibration attempts are spent while the player is still walking
+    into view. Logs face counts every 2 s so framing problems are visible in Portal.
+    """
+    effects.play("find_face")
+    deadline = clock.now() + timeout_s
+    next_log = clock.now()
+    seen_since: float | None = None
+    last_faces: int | str = "na"
+    while clock.now() < deadline and not stop_requested():
+        m = source.take_measurement()
+        if m is not None:
+            last_faces = m.face_count
+            if m.face_count == 1 and m.error is None:
+                seen_since = m.captured_at if seen_since is None else seen_since
+                if m.captured_at - seen_since >= hold_s:
+                    log.info("event=face_found faces=1 eye_span_px=%.0f", m.eye_span_px)
+                    return True
+            else:
+                seen_since = None
+        if clock.now() >= next_log:
+            log.info(
+                "event=waiting_for_face faces=%s hint='stand 0.5-1.5 m in front of the head camera, face lit from "
+                "the front, hands down'",
+                last_faces,
+            )
+            next_log = clock.now() + 2.0
+        clock.sleep(0.02)
+    log.warning("event=face_not_found timeout_s=%.0f last_faces=%s", timeout_s, last_faces)
+    effects.play("calibration_failed")
+    return False
+
+
 def calibrate_with_retries(
     game: Game,
     source: CameraEyeSource,
@@ -179,6 +222,8 @@ def calibrate_with_retries(
         log.info("event=calibration_attempt attempt=%d of=%d", attempt, attempts)
         if stop_requested():
             return False
+        if not wait_for_face(source, effects, clock, stop_requested=stop_requested):
+            continue
         if calibrate(game, source, effects, clock, stop_requested=stop_requested):
             return True
         if stop_requested():
@@ -253,15 +298,126 @@ def open_speaker(enabled: bool, tts: str = "local") -> Any | None:
     return None
 
 
-def _connect_live_robot(max_burst_s: float, gait: str) -> tuple[Palmimo, PalmimoRobot]:
-    from palmimo_sdk import DynamixelDriver, Palmimo
+class WakeFailed(RuntimeError):  # noqa: N818 - mirrors the SDK's WakeAbortedError naming
+    """``Palmimo.connect()`` aborted the wake glide; the operator must fix the robot by hand."""
 
+
+class ServoPreflightError(RuntimeError):
+    """The servo bus is unavailable or unhealthy; live motion must not start."""
+
+
+#: Official teleop example pattern: one bus probe can lose a servo reply to noise left by a
+#: force-killed process, so probe several times, 1 s apart, before giving up.
+PROBE_ATTEMPTS = 3
+PROBE_INTERVAL_S = 1.0
+#: README safety notes: above 70 C is the warning level for geared servos (85 C = stop now).
+MAX_START_TEMPERATURE_C = 70
+
+
+def _busy_message(exc: Exception) -> str:
+    holder = ", ".join(
+        f"{k}={getattr(exc, k)}"
+        for k in ("resource", "holder_app", "holder_pid", "holder_user")
+        if getattr(exc, k, None)
+    )
+    return f"{type(exc).__name__}: {exc} ({holder or 'holder unknown'})"
+
+
+def probe_servo_bus(
+    driver_factory: Callable[[], Any],
+    *,
+    attempts: int = PROBE_ATTEMPTS,
+    interval_s: float = PROBE_INTERVAL_S,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Open and close a fresh driver, check servo health, retrying transient bus failures.
+
+    Raises:
+        ServoPreflightError: Another process holds the servo bus, a servo latched a
+            hardware error or is too hot, or the bus still fails after *attempts*.
+    """
+    from palmimo_sdk import describe_hardware_error
+    from palmimo_sdk.reservation import ReservationError
+
+    last = "no attempt"
+    for attempt in range(1, attempts + 1):
+        driver = driver_factory()
+        try:
+            driver.connect()
+            try:
+                errors = driver.read_hardware_errors()
+                telemetry = driver.read_telemetry()
+            finally:
+                driver.disconnect()
+        except ReservationError as exc:
+            raise ServoPreflightError(
+                f"servo bus is reserved by another program; stop it first ({_busy_message(exc)})"
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - port detection, timeout, serial noise: retry, then refuse
+            last = f"{type(exc).__name__}: {exc}"
+            log.warning("event=servo_probe_failed attempt=%d of=%d error='%s'", attempt, attempts, last)
+            if attempt < attempts:
+                sleep(interval_s)
+            continue
+        latched = {name: bits for name, bits in errors.errors.items() if bits}
+        silent = sorted(set(errors.silent) | set(errors.unreached) | set(telemetry.silent) | set(telemetry.unreached))
+        temps = dict(telemetry.temperature)
+        volts = list(telemetry.voltage.values())
+        log.info(
+            "event=servo_probe attempt=%d motors=%d silent=%s min_voltage=%s max_temp_c=%s latched=%s",
+            attempt,
+            len(errors.errors),
+            ",".join(silent) or "-",
+            f"{min(volts):.1f}" if volts else "na",
+            max(temps.values()) if temps else "na",
+            ",".join(f"{n}:{describe_hardware_error(b)}" for n, b in latched.items()) or "-",
+        )
+        if latched:
+            raise ServoPreflightError(
+                "servo hardware error latched ("
+                + ", ".join(f"{n}={describe_hardware_error(b)}" for n, b in latched.items())
+                + "); unplug the AC adapter, check the robot, then power it on again"
+            )
+        hot = {n: t for n, t in temps.items() if t >= MAX_START_TEMPERATURE_C}
+        if hot:
+            raise ServoPreflightError(
+                f"servos too hot to start: {hot} (limit {MAX_START_TEMPERATURE_C} C); let them cool"
+            )
+        if silent:
+            last = f"servos did not answer: {','.join(silent)}"
+            log.warning("event=servo_probe_failed attempt=%d of=%d error='%s'", attempt, attempts, last)
+            if attempt < attempts:
+                sleep(interval_s)
+            continue
+        return
+    raise ServoPreflightError(
+        f"servo bus not usable after {attempts} attempts ({last}); check the servo cable and the AC adapter"
+    )
+
+
+def _connect_live_robot(max_burst_s: float, gait: str) -> tuple[Palmimo, PalmimoRobot]:
+    from palmimo_sdk import DynamixelDriver, Palmimo, WakeAbortedError, shutdown
+    from palmimo_sdk.reservation import ReservationError
+
+    probe_servo_bus(DynamixelDriver)
     robot = Palmimo(driver=DynamixelDriver())
     missing = verify_stop_capability(robot)
     if missing:
-        raise RuntimeError(f"SDK stop capability not verified; missing: {missing}")
+        raise ServoPreflightError(f"SDK stop capability not verified; missing: {missing}")
     log.warning("event=servo_connect note='wake glide: the robot stands up to neutral'")
-    robot.connect()
+    try:
+        robot.connect()
+    except WakeAbortedError as exc:
+        # connect() already rolled back and cut torque; park() is idempotent and
+        # skips the leg motion so nothing more is streamed to a stuck robot.
+        shutdown.park(robot, legs=False)
+        raise WakeFailed(str(exc)) from exc
+    except ReservationError as exc:
+        raise ServoPreflightError(f"servo bus became reserved: {_busy_message(exc)}") from exc
+    except Exception as exc:
+        # connect() rolls back on failure; park() again is idempotent and torque-off only.
+        shutdown.park(robot, legs=False)
+        raise ServoPreflightError(f"servo connect failed: {type(exc).__name__}: {exc}") from exc
     log.info("event=servo_connected gait=%s", gait)
     return robot, PalmimoRobot(robot, max_burst_s=max_burst_s, motion=gait)
 
@@ -325,12 +481,10 @@ def run_device_mode(
             effects.play("greet")
             clock.sleep(3.0)
             while not stop_requested():
-                if not calibrate_with_retries(game, source, effects, clock, stop_requested=stop_requested):
-                    if _interactive() and _ask("Calibration failed. Type RETRY to try again: ") == "RETRY":
-                        continue
-                    exit_code = 3
-                    break
-                if live:
+                # Live: arm and wake first. The head camera sits on the head, which rests on the
+                # torso plate until the wake glide lifts it, so calibrating before wake sees the
+                # player from the wrong angle (logged as faces=0 before the robot stands up).
+                if live and palmimo is None:
                     if portal_live:
                         log.warning(
                             "event=portal_arm_countdown seconds=5 "
@@ -347,10 +501,30 @@ def run_device_mode(
                         break
                     if stop_requested():
                         break
-                    if palmimo is None:
+                    try:
                         palmimo, live_robot = _connect_live_robot(config.safety.max_burst_s, gait)
-                        robot = live_robot
-                elif robot is None:
+                    except ServoPreflightError as exc:
+                        log.error("event=servo_unavailable error='%s'", exc)
+                        effects.play("servo_failed")
+                        exit_code = 5
+                        break
+                    except WakeFailed as exc:
+                        log.error(
+                            "event=wake_aborted error='%s' action='stop the app, lift the head off the torso plate "
+                            "by hand (check nothing blocks the neck), then start again; power-cycle if a hardware "
+                            "error latched'",
+                            exc,
+                        )
+                        effects.play("wake_failed")
+                        exit_code = 5
+                        break
+                    robot = live_robot
+                if not calibrate_with_retries(game, source, effects, clock, stop_requested=stop_requested):
+                    if _interactive() and _ask("Calibration failed. Type RETRY to try again: ") == "RETRY":
+                        continue
+                    exit_code = 3
+                    break
+                if not live and robot is None:
                     log.info("event=vision_mode note='servos are never connected; motion is virtual'")
                     robot = FakeRobot(clock)
                 game.arm(clock.now())
@@ -367,6 +541,8 @@ def run_device_mode(
                 if _ask("Type AGAIN for a new round (anything else quits): ") != "AGAIN":
                     break
                 game.reset(clock.now())
+            if exit_code:
+                effects.wait_idle(15.0)  # let the player hear why the app is stopping
         except Exception:
             log.exception("event=fatal_error")
             exit_code = 1

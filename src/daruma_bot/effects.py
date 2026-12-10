@@ -46,6 +46,11 @@ EFFECTS: dict[str, EffectSpec] = {
     "robot_win": EffectSpec("HAPPY", ("ゴール！ぼくの勝ちだよ！",)),
     "paused": EffectSpec("THINKING", ("顔がよく見えないよ。いったん止まるね。",)),
     "aborted": EffectSpec("SAD", ("安全のため、ここで止まるね。",)),
+    "wake_failed": EffectSpec(
+        "SAD", ("頭が引っかかって起き上がれないよ。手で頭を持ち上げてから、もう一度起動してね。",)
+    ),
+    "servo_failed": EffectSpec("SAD", ("モーターにつながらないよ。ログを確かめてね。",)),
+    "find_face": EffectSpec("IDEA", ("ぼくの前に来て、顔を見せてね。",)),
 }
 
 
