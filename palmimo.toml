@@ -13,7 +13,7 @@ description = "Reverse Red Light, Green Light: close your eyes and the robot sne
 
 # Run through `uv run` in the app directory; no shell. Portal launches are always
 # paced in real time (--realtime) so a simulated round can be watched.
-command = ["python", "main.py", "--mode", "{mode}", "--difficulty", "{difficulty}", "--scenario", "{scenario}", "--realtime", "{face}", "{voice}"]
+command = ["python", "main.py", "--mode", "{mode}", "--difficulty", "{difficulty}", "--scenario", "{scenario}", "--realtime", "{face}", "{voice}", "--tts", "{tts}"]
 
 # camera: eye-state detection. motor_display: the face display (the servo driver is
 # never constructed in Portal modes). audio: optional Japanese voice lines.
@@ -48,4 +48,16 @@ description = "Show the game's reactions on the robot's face display in simulati
 type = "bool"
 default = false
 flag = "--voice"
-description = "Speak Japanese lines with the local TTS (first use downloads the voice model)."
+description = "Speak Japanese lines (first local use downloads the voice model)."
+
+[params.tts]
+type = "enum"
+choices = ["local", "openai"]
+default = "local"
+description = "Voice engine when voice is on: local (offline Piper) or openai (OpenAI TTS; needs OPENAI_API_KEY, falls back to local)."
+
+# Only read when tts = "openai". Enter the value on the Portal "Environment variables" screen.
+[env.OPENAI_API_KEY]
+required = false
+description = "OpenAI API key, used only for the openai voice engine (sends the robot's fixed lines, never camera data)."
+help_url = "https://platform.openai.com/api-keys"

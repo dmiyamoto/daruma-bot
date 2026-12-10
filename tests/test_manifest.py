@@ -30,7 +30,12 @@ def test_manifest_top_level() -> None:
     assert 1 <= len(MANIFEST["description"]) <= 200
     assert set(MANIFEST["devices"]) <= {"camera", "audio", "motor_display"}
     assert {"camera", "motor_display"} <= set(MANIFEST["devices"])
-    assert "env" not in MANIFEST  # no secrets / API keys
+    # The only secret is an optional OpenAI key for the opt-in voice engine.
+    assert set(MANIFEST.get("env", {})) <= {"OPENAI_API_KEY"}
+    for name, spec in MANIFEST.get("env", {}).items():
+        assert not name.startswith("PALMIMO_")
+        assert spec["required"] is False and 0 < len(spec["description"]) <= 200
+        assert spec["help_url"].startswith("https://")
 
 
 def test_params_are_valid() -> None:
@@ -71,6 +76,8 @@ def test_params_match_cli_choices_and_defaults() -> None:
     assert params["voice"]["default"] is False
     assert params["face"]["flag"] == "--face" and actions["face"].dest == "face"
     assert "--realtime" in MANIFEST["command"]
+    assert set(params["tts"]["choices"]) == set(actions["tts"].choices)
+    assert params["tts"]["default"] == actions["tts"].default == "local"
 
 
 def _expand(values: dict[str, object]) -> list[str]:
@@ -145,7 +152,9 @@ def test_i18n_companion_keys() -> None:
 
     data = json.loads((ROOT / "palmimo.toml.i18n.json").read_text(encoding="utf-8"))
     assert data["schema"] == 1
-    allowed = {"description"} | {f"params.{p}" for p in MANIFEST["params"]}
+    allowed = (
+        {"description"} | {f"params.{p}" for p in MANIFEST["params"]} | {f"env.{e}" for e in MANIFEST.get("env", {})}
+    )
     for locale, messages in data["translations"].items():
         assert re.fullmatch(r"[a-z]{2,3}(-[a-z0-9]+)*", locale)
         assert set(messages) <= allowed

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -104,18 +105,47 @@ def open_display() -> Any | None:
         return None
 
 
-def open_speaker(enabled: bool) -> Any | None:
+TTS_ENGINES = ("local", "openai")
+_KEY_PATTERN = re.compile(r"sk-[A-Za-z0-9_\-*.]+")
+
+
+def redact(text: str) -> str:
+    """Remove anything that looks like an OpenAI key from a log message."""
+    return _KEY_PATTERN.sub("sk-[redacted]", text)
+
+
+def _make_engine(name: str) -> Any:
+    """Build the SDK TTS engine. ``openai`` sends only the fixed game lines, never player data."""
+    from palmimo_sdk import OpenAiEngine, PiperEngine
+
+    if name == "openai":
+        return OpenAiEngine()
+    return PiperEngine()
+
+
+def open_speaker(enabled: bool, tts: str = "local") -> Any | None:
+    """Open the SDK speaker with the chosen TTS engine.
+
+    ``openai`` needs ``OPENAI_API_KEY`` (SDK ``OpenAiEngine.preflight`` checks it) and
+    network access; if it cannot be opened, the local Piper voice is tried instead.
+    Returns ``None`` when no voice is available (effects then degrade to logs).
+    """
     if not enabled:
         return None
+    if tts not in TTS_ENGINES:
+        raise ValueError(f"unknown tts engine: {tts}")
     from palmimo_sdk import Speaker, SpeakerConfig
 
-    speaker = Speaker(SpeakerConfig(lang="ja"))
-    try:
-        speaker.open()
-        return speaker
-    except Exception:
-        log.warning("event=speaker_unavailable", exc_info=True)
-        return None
+    for name in (tts, "local") if tts != "local" else ("local",):
+        speaker = Speaker(SpeakerConfig(lang="ja"), engine=_make_engine(name))
+        try:
+            speaker.open()
+            log.info("event=speaker_ready tts=%s", name)
+            return speaker
+        except Exception as exc:  # noqa: BLE001 - any voice failure degrades to the next engine / logs
+            # SDK HTTP errors carry the API response body, which can echo a masked key: redact it.
+            log.warning("event=speaker_unavailable tts=%s error=%s: %s", name, type(exc).__name__, redact(str(exc)))
+    return None
 
 
 def _connect_live_robot(max_burst_s: float) -> tuple[Palmimo, PalmimoRobot]:
@@ -136,6 +166,7 @@ def run_device_mode(
     *,
     seed: int,
     voice: bool,
+    tts: str = "local",
     model_path: Path,
     allow_model_download: bool,
 ) -> int:
@@ -162,7 +193,7 @@ def run_device_mode(
             display = open_display()
             if display is not None:
                 stack.callback(display.disconnect)
-            speaker = open_speaker(voice)
+            speaker = open_speaker(voice, tts)
             if speaker is not None:
                 stack.callback(speaker.close)
             effects = PalmimoEffectSink(display, speaker, random.Random(seed))

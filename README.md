@@ -30,7 +30,10 @@ Vision mode on a DevKit. The first run downloads the 3.7 MB MediaPipe face model
 
 ```bash
 uv run python main.py --mode vision --voice
+OPENAI_API_KEY=... uv run python main.py --mode vision --voice --tts openai   # optional cloud voice
 ```
+
+`--tts openai` uses the SDK's OpenAI TTS engine; it sends only the fixed game lines (never camera data) and falls back to the local voice when the key or network is unavailable.
 
 ## Test
 

@@ -40,7 +40,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--scenario", choices=sorted(SCENARIOS), default="demo", help="simulation script")
     parser.add_argument("--seed", type=int, default=0, help="seed for voice-line variants")
     parser.add_argument("--round-seconds", type=float, default=45.0, help="round timeout in seconds")
-    parser.add_argument("--voice", action="store_true", help="speak Japanese lines (local TTS)")
+    parser.add_argument("--voice", action="store_true", help="speak Japanese lines")
+    parser.add_argument(
+        "--tts",
+        choices=("local", "openai"),
+        default="local",
+        help="voice engine for --voice: local Piper (offline) or OpenAI TTS (needs OPENAI_API_KEY and network; "
+        "falls back to local)",
+    )
     parser.add_argument(
         "--realtime",
         action="store_true",
@@ -81,11 +88,12 @@ def run_simulation_cli(args: argparse.Namespace) -> SimulationResult:
     """Run the simulation, optionally paced in real time and shown on the face display/voice."""
     clock = PacedVirtualClock(start=100.0) if args.realtime else VirtualClock(start=100.0)
     log.info(
-        "event=simulation_start scenario=%s realtime=%s face=%s voice=%s note='motion is virtual; servos unused'",
+        "event=simulation_start scenario=%s realtime=%s face=%s voice=%s tts=%s note='servos unused'",
         args.scenario,
         args.realtime,
         args.face,
         args.voice,
+        args.tts,
     )
     if not (args.face or args.voice):
         return run_simulation(
@@ -96,7 +104,7 @@ def run_simulation_cli(args: argparse.Namespace) -> SimulationResult:
     from .effects import PalmimoEffectSink
 
     display = open_display() if args.face else None
-    speaker = open_speaker(args.voice)
+    speaker = open_speaker(args.voice, args.tts)
     sink = PalmimoEffectSink(display, speaker, random.Random(args.seed))
     try:
         result = run_simulation(
@@ -158,6 +166,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         config,
         seed=args.seed,
         voice=args.voice,
+        tts=args.tts,
         model_path=args.model_path,
         allow_model_download=not args.no_model_download,
     )

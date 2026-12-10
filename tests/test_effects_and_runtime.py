@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 import threading
 import time
+from typing import ClassVar
 
 import pytest
 from palmimo_sdk.io.display import EXPRESSIONS
@@ -185,3 +186,57 @@ def test_wait_idle_waits_for_queue_and_speech() -> None:
     assert sink.wait_idle(timeout=2.0)
     assert speaker.handle.joined
     sink.close()
+
+
+class FakeSpeaker:
+    """Stands in for palmimo_sdk.Speaker; runs the real engine's preflight only for OpenAI."""
+
+    opened: ClassVar[list[str]] = []
+
+    def __init__(self, config, engine) -> None:
+        self.engine = engine
+
+    def open(self) -> None:
+        if self.engine.name == "openai":
+            self.engine.preflight("ja")  # real SDK check: OPENAI_API_KEY must be set
+        FakeSpeaker.opened.append(self.engine.name)
+
+
+@pytest.fixture
+def fake_speaker(monkeypatch: pytest.MonkeyPatch):
+    import palmimo_sdk
+
+    FakeSpeaker.opened = []
+    monkeypatch.setattr(palmimo_sdk, "Speaker", FakeSpeaker)
+    return FakeSpeaker
+
+
+def test_openai_tts_selected_when_key_present(fake_speaker, monkeypatch: pytest.MonkeyPatch) -> None:
+    from daruma_bot.app import open_speaker
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-not-a-real-key")
+    speaker = open_speaker(True, "openai")
+    assert speaker is not None and speaker.engine.name == "openai"
+
+
+def test_openai_tts_falls_back_to_local_without_key(fake_speaker, monkeypatch: pytest.MonkeyPatch) -> None:
+    from daruma_bot.app import open_speaker
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    speaker = open_speaker(True, "openai")
+    assert speaker is not None and speaker.engine.name != "openai"
+    assert fake_speaker.opened == [speaker.engine.name]
+
+
+def test_voice_disabled_opens_nothing(fake_speaker) -> None:
+    from daruma_bot.app import open_speaker
+
+    assert open_speaker(False, "openai") is None
+    assert fake_speaker.opened == []
+
+
+def test_redact_masks_openai_keys() -> None:
+    from daruma_bot.app import redact
+
+    msg = "HTTP 401: Incorrect API key provided: sk-proj-abc***xyz9. You can find your key"
+    assert "abc" not in redact(msg) and "sk-[redacted]" in redact(msg)

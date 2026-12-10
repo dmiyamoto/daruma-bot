@@ -11,7 +11,7 @@ Session date: 2026-12-10. Nothing was committed, pushed, installed to Portal, or
 | `uv add palmimo-sdk` then `uv add "palmimo-sdk[hardware,face,speech]>=0.1.5,<0.2" "mediapipe>=1.3,<2"` | `uv.lock` with 50 packages |
 | `uv add --dev pytest ruff` | pytest 9.2.0, ruff 0.17.6 |
 | `uv lock --check`, `uv sync --locked` | consistent |
-| `uv run pytest` | **89 passed** in ~2.9 s |
+| `uv run pytest` | **93 passed** in ~2.9 s |
 | `uv run ruff check .` | All checks passed |
 | `uv run ruff format --check .` | 35 files already formatted |
 | `uv run python main.py` (and all 13 `--scenario` values) | expected outcomes (table below) |
@@ -77,3 +77,12 @@ Fix:
 - Before exiting, the app waits up to 15 s for queued expressions and the last spoken line.
 
 Verified locally: `uv run python main.py --mode simulation --difficulty 2 --scenario demo --realtime` takes ~14 s wall time, with the same event timeline as the instant run. The face display path is tested with a fake display only; it has not been re-run on the device yet.
+
+## Optional OpenAI voice (owner request, 2026-12-10)
+
+- The app has **no speech recognition**: the game is driven by eye state only; the microphone is never opened. Nothing was changed for recognition.
+- Speech output can use the SDK's built-in `OpenAiEngine` (`--tts openai`, Portal param `tts`). It needs `OPENAI_API_KEY`, set on the Portal environment-variables screen and declared `required = false` in the manifest. The default stays `local` (Piper, offline).
+- Only the fixed Japanese game lines are sent to OpenAI. Camera frames and player data are never sent. Speech runs on the effects worker thread, so the extra latency (~1.5 s per line per the SDK docs) cannot delay a stop.
+- If the key is missing or the API cannot be reached when the speaker opens, the app falls back to local Piper, then to logs. Errors are logged with `sk-…` tokens redacted.
+- **Rule conflict:** AGENTS.md, CLAUDE.md and REQUIREMENTS.md say "no cloud / API keys / LLM for MVP". This opt-in path is an owner-requested exception; those documents have not been edited.
+- Not verified: a real OpenAI request (no key used in this session), and playback on the device.
