@@ -151,8 +151,8 @@ def _run_calibration(closed_ear: float):
 
     clock = VirtualClock()
     game = Game(GameConfig())
-    # open phase: 2.5 s instruction + 2.5 s samples; closed phase starts at 5.0 s.
-    source = FakeEyeSource(clock, switch_at=5.0, closed_ear=closed_ear)
+    # open phase: 4 s countdown + 3 s samples; the player closes during the closed countdown.
+    source = FakeEyeSource(clock, switch_at=8.0, closed_ear=closed_ear)
     effects = LogEffectSink()
     ok = calibrate(game, source, effects, clock)  # type: ignore[arg-type]
     return ok, game, source, effects
@@ -173,3 +173,73 @@ def test_calibrate_routine_fails_closed_without_eye_closure() -> None:
     ok, game, source, _ = _run_calibration(0.29)  # player never really closes
     assert not ok and game.phase is Phase.DISARMED and source.classifier is None
     assert not game.arm(0.0)
+
+
+def test_calibration_accepts_player_about_two_meters_away() -> None:
+    # Eye span ~26 px at 960x720 when the player sits ~1.5-2 m from the head camera.
+    cal = Calibrator()
+    for i in range(30):
+        cal.add("open", measure_landmarks([face(0.30, 0.30, eye_w=8.0)], i))
+        cal.add("closed", measure_landmarks([face(0.08, 0.08, eye_w=8.0)], 100 + i))
+    result = cal.result()
+    assert result.ok, result.reason
+    assert result.calibration is not None
+    clf = EyeClassifier(result.calibration)
+    assert clf.classify(measure_landmarks([face(0.08, 0.08, eye_w=8.0)], 1.0)).state is EyeState.CLOSED
+
+
+def test_calibration_summary_is_numeric_only() -> None:
+    cal = Calibrator()
+    cal.add("open", measure_landmarks([face(0.3, 0.3)], 1.0))
+    cal.add("closed", FaceMeasurement(2.0, 0))
+    summary = cal.summary()
+    assert summary["open_valid"] == "1/1" and summary["closed_valid"] == "0/1"
+    assert summary["open_right_ear"] == "0.300" and summary["closed_left_ear"] == "na"
+
+
+class FakeCamera:
+    def __init__(self) -> None:
+        self.consumers = []
+        self.drained = False
+
+    def add_consumer(self, fn) -> None:
+        self.consumers.append(fn)
+
+    def start_drain(self) -> None:
+        self.drained = True
+
+
+class FakeMeasurer:
+    def measure(self, frame, captured_at: float) -> FaceMeasurement:
+        m = measure_landmarks([face(0.3, 0.3)], captured_at)
+        return FaceMeasurement(m.captured_at, 1, m.right_ear, m.left_ear, m.eye_span_px, inference_ms=40.0)
+
+
+def test_wait_for_camera_and_status_log(caplog) -> None:
+    import logging
+
+    from daruma_bot.app import StatusLoggingSource, wait_for_camera
+    from daruma_bot.clock import VirtualClock
+    from daruma_bot.vision import CameraEyeSource
+
+    clock = VirtualClock(start=10.0)
+    camera = FakeCamera()
+    source = CameraEyeSource(camera, FakeMeasurer())  # type: ignore[arg-type]
+    source.start()
+    assert camera.drained and len(camera.consumers) == 1
+    with caplog.at_level(logging.ERROR):
+        assert not wait_for_camera(source, clock, timeout_s=1.0)
+    assert "camera_no_frames" in caplog.text
+    camera.consumers[0](object(), clock.now())
+    assert wait_for_camera(source, clock, timeout_s=1.0)
+
+    status = StatusLoggingSource(source, clock, interval_s=1.0)
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        for _ in range(12):
+            clock.advance(0.1)
+            camera.consumers[0](object(), clock.now())
+            status.poll(clock.now())
+    line = next(r.getMessage() for r in caplog.records if "eye_status" in r.getMessage())
+    assert "infer_ms=40" in line and "faces=1" in line and "ear_r=0.300" in line
+    assert "states=unknown:" in line and "last_reason=uncalibrated" in line

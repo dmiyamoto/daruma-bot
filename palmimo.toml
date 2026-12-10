@@ -1,8 +1,9 @@
 # Palmimo Portal manifest for DarumaBot.
 # Spec: https://github.com/Jizai-inc/palmimo-devkit/blob/main/doc/reference/app-manifest.md
 #
-# Portal offers only the two modes that never energize the leg servos:
-#   simulation - no devices at all (scripted eyes, virtual robot)
+# Portal offers only modes that never energize the leg servos:
+#   simulation   - no devices at all (scripted eyes, virtual robot)
+#   camera-check - head camera only; logs eye measurements once per second
 #   vision     - head camera + face display (+ optional voice); motion is virtual
 # Live motion is deliberately NOT available from Portal: Portal has no supported
 # operator-arming input, so live runs only from a supervised CLI session.
@@ -21,9 +22,9 @@ devices = ["camera", "motor_display", "audio"]
 
 [params.mode]
 type = "enum"
-choices = ["simulation", "vision"]
+choices = ["simulation", "camera-check", "vision"]
 default = "simulation"
-description = "simulation: no devices. vision: real camera and face, virtual robot motion (servos are never connected)."
+description = "simulation: no devices. camera-check: logs head-camera eye measurements for 60 s. vision: camera + face, virtual motion."
 
 [params.difficulty]
 type = "int"

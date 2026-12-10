@@ -17,7 +17,7 @@ from .config import GameConfig
 from .simulation import SCENARIOS, SimulationResult, run_simulation
 from .vision import DEFAULT_MODEL_PATH
 
-MODES = ("simulation", "vision", "live")
+MODES = ("simulation", "camera-check", "vision", "live")
 LIVE_ACK = "--i-have-completed-the-safety-checklist"
 
 log = logging.getLogger("daruma_bot")
@@ -33,7 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--mode",
         choices=MODES,
         default="simulation",
-        help="simulation: no devices. vision: camera + face/voice, virtual motion (servos never connected). "
+        help="simulation: no devices. camera-check: head camera only, logs eye measurements. "
+        "vision: camera + face/voice, virtual motion (servos never connected). "
         "live: real motion, CLI-only, needs the safety acknowledgement flag and typed ARM.",
     )
     parser.add_argument("--difficulty", type=int, choices=(1, 2, 3), default=2, help="1=easy, 2=normal, 3=hard")
@@ -61,6 +62,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model-path", type=Path, default=DEFAULT_MODEL_PATH, help="face landmarker model")
     parser.add_argument("--no-model-download", action="store_true", help="fail instead of downloading the model once")
     parser.add_argument(LIVE_ACK, dest="live_ack", action="store_true", help="required for --mode live")
+    parser.add_argument(
+        "--gait", choices=("creep", "forward"), default="creep", help="live: SDK gait for sneaking (creep is slowest)"
+    )
+    parser.add_argument("--check-seconds", type=float, default=60.0, help="camera-check: how long to log")
     parser.add_argument("--list-scenarios", action="store_true", help="list simulation scenarios and exit")
     parser.add_argument("--log-level", default="INFO", choices=("DEBUG", "INFO", "WARNING"))
     return parser
@@ -153,6 +158,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.mode == "simulation":
         print_result(run_simulation_cli(args))
         return 0
+    if args.mode == "camera-check":
+        from .app import run_camera_check
+
+        return run_camera_check(
+            model_path=args.model_path,
+            allow_model_download=not args.no_model_download,
+            seconds=args.check_seconds,
+        )
     if args.mode == "live" and not args.live_ack:
         log.error("event=live_refused reason='missing %s; read docs/SAFETY.md first'", LIVE_ACK)
         return 2
@@ -167,6 +180,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         seed=args.seed,
         voice=args.voice,
         tts=args.tts,
+        gait=args.gait,
         model_path=args.model_path,
         allow_model_download=not args.no_model_download,
     )

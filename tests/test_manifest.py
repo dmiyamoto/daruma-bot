@@ -135,7 +135,7 @@ def test_default_portal_command_runs_paced_simulation_on_face_display(
     assert display.disconnected
 
 
-@pytest.mark.parametrize("mode", ["simulation", "vision"])
+@pytest.mark.parametrize("mode", ["simulation", "camera-check", "vision"])
 def test_every_portal_mode_parses(mode: str) -> None:
     values = {k: v["default"] for k, v in MANIFEST["params"].items()}
     values.update(mode=mode, voice=True)

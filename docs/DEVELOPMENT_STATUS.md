@@ -11,7 +11,7 @@ Session date: 2026-12-10. Nothing was committed, pushed, installed to Portal, or
 | `uv add palmimo-sdk` then `uv add "palmimo-sdk[hardware,face,speech]>=0.1.5,<0.2" "mediapipe>=1.3,<2"` | `uv.lock` with 50 packages |
 | `uv add --dev pytest ruff` | pytest 9.2.0, ruff 0.17.6 |
 | `uv lock --check`, `uv sync --locked` | consistent |
-| `uv run pytest` | **93 passed** in ~2.9 s |
+| `uv run pytest` | **98 passed** in ~3.2 s |
 | `uv run ruff check .` | All checks passed |
 | `uv run ruff format --check .` | 35 files already formatted |
 | `uv run python main.py` (and all 13 `--scenario` values) | expected outcomes (table below) |
@@ -86,3 +86,16 @@ Verified locally: `uv run python main.py --mode simulation --difficulty 2 --scen
 - If the key is missing or the API cannot be reached when the speaker opens, the app falls back to local Piper, then to logs. Errors are logged with `sk-…` tokens redacted.
 - **Rule conflict:** AGENTS.md, CLAUDE.md and REQUIREMENTS.md say "no cloud / API keys / LLM for MVP". This opt-in path is an owner-requested exception; those documents have not been edited.
 - Not verified: a real OpenAI request (no key used in this session), and playback on the device.
+
+## Device report 2026-12-10: "camera does not start, eyes not detected, legs do not move"
+
+The pasted log was the same 13:46:51 run as before. It lacks the `event=simulation_start` line added in `93c2c57`, so the device was still on the first build, and it ran `mode=simulation`. That mode never opens the camera, scripts the eye states, and never moves the legs. The owner decided to keep real leg motion SSH-only (typed ARM) and to use the `creep` gait.
+
+Changes:
+- `camera-check` mode (Portal and CLI): opens only the head camera and logs `event=eye_status` once per second. The line shows fps, inference ms, max frame age, face count, eye ratios (`ear_r`/`ear_l`) and eye span in px. Use it first to see whether frames arrive and whether the eye ratios drop when the eyes close.
+- `vision`/`live`: wait up to 15 s for the first analysed frame. If none arrives, log `event=camera_no_frames` and exit with code 4 instead of silently failing calibration. The same `eye_status` line is logged during rounds.
+- Calibration: 4 s countdown per phase with explicit log instructions, 3 s of sampling, up to 3 attempts, and a numeric summary (valid frames, median eye ratios) in `event=calibration_result`.
+- Distance: camera processing size raised from 640x480 to 960x720, and the minimum eye span lowered from 40 px to 20 px. At 640x480 a player about 1 m away was already at the old limit, so farther players were always UNKNOWN.
+- Live gait: `creep` by default (`--gait forward` remains available). SDK dry-run with a 0.25 s burst: creep lifts one leg (3 joints, peak about 580 ticks); forward moves 12 joints. Physical travel per burst is not measured.
+
+Still unverified on the device: real frame rate and inference time on the Pi. If `max_age_ms` in `eye_status` is regularly above 150, every frame is rejected as stale. The safety limit was deliberately not raised without measurements.

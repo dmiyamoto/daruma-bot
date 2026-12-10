@@ -11,8 +11,9 @@ A reverse Red Light, Green Light game for Palmimo. The robot tries to sneak forw
 | Mode | Devices | Movement | Where |
 |---|---|---|---|
 | `simulation` (default) | none | virtual (scripted eyes, fake robot, virtual clock) | CLI, Portal |
+| `camera-check` | head camera only | none. Logs eye measurements once per second for 60 s | CLI, Portal |
 | `vision` | head camera, face display, optional speaker | virtual. The servo driver is never constructed. | CLI, Portal |
-| `live` | as `vision` plus the servo bus | real, bounded 0.25 s `forward()` bursts | supervised CLI only, after [docs/SAFETY.md](docs/SAFETY.md) |
+| `live` | as `vision` plus the servo bus | real, bounded 0.25 s `creep()` bursts (`--gait forward` optional) | supervised CLI only, after [docs/SAFETY.md](docs/SAFETY.md) |
 
 ## Install and run (development machine)
 

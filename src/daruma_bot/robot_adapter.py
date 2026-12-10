@@ -147,7 +147,7 @@ class PalmimoRobot:
         max_burst_s: Hard upper bound for a single burst, independent of callers.
         settle_s: IDLE frames streamed after every burst so legs settle on a stance.
         allow_compute_only: Permit a facade without a driver (SDK dry-run tests).
-        motion: Name of the SDK motion used for sneaking ("forward" by default).
+        motion: SDK gait used for sneaking ("creep" by default: one leg at a time, the most stable).
     """
 
     def __init__(
@@ -157,7 +157,7 @@ class PalmimoRobot:
         max_burst_s: float,
         settle_s: float = 0.5,
         allow_compute_only: bool = False,
-        motion: str = "forward",
+        motion: str = "creep",
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if robot.driver is None and not allow_compute_only:

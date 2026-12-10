@@ -3,7 +3,7 @@
   "translations": {
     "ja": {
       "description": "逆だるまさんがころんだ。目を閉じるとロボットが忍び寄り、目を開けると止まります。",
-      "params.mode": "simulation: デバイスを使いません。vision: 実カメラと顔表示を使い、移動は仮想です（サーボには接続しません）。",
+      "params.mode": "simulation: デバイスを使いません。camera-check: 頭部カメラだけを使い、目の測定値を60秒間ログに出します。vision: 実カメラと顔表示を使い、移動は仮想です。",
       "params.difficulty": "1 = かんたん、2 = ふつう、3 = むずかしい（勝利条件だけが変わり、安全制限は変わりません）。",
       "params.scenario": "simulation モードで使うシナリオ（vision モードでは無視されます）。",
       "params.voice": "日本語のセリフを話します（local は初回に音声モデルをダウンロードします）。",

@@ -106,3 +106,16 @@ def test_fake_robot_fail_stop_never_idles() -> None:
     robot.request_stop("x")
     clock.advance(10)
     assert robot.poll().state is RobotState.STOPPING
+
+
+def test_default_gait_is_creep_and_runs_in_dry_run() -> None:
+    frames: list[dict[str, int]] = []
+    robot = Palmimo(on_step=frames.append)
+    adapter = PalmimoRobot(robot, max_burst_s=0.25, settle_s=0.05, allow_compute_only=True)
+    try:
+        adapter.start_move(0.25)
+        assert wait_for(lambda: adapter.poll().state is RobotState.IDLE)
+        assert adapter.frames_streamed > 0
+        assert all(SAFE_MIN_TICK <= v <= SAFE_MAX_TICK for pos in frames for v in pos.values())
+    finally:
+        adapter.close()

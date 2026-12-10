@@ -20,7 +20,7 @@ import math
 import statistics
 import threading
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -59,6 +59,7 @@ class FaceMeasurement:
         left_ear: Eye aspect ratio of the player's left eye, if measurable.
         eye_span_px: Distance between outer eye corners in pixels (face size proxy).
         error: Set when the measurement failed.
+        inference_ms: Time spent in face-landmark inference for this frame.
     """
 
     captured_at: float
@@ -67,6 +68,7 @@ class FaceMeasurement:
     left_ear: float | None = None
     eye_span_px: float = 0.0
     error: str | None = None
+    inference_ms: float = 0.0
 
 
 def _dist(a: Point, b: Point) -> float:
@@ -145,7 +147,7 @@ class Calibrator:
         min_samples: int = 10,
         min_valid_ratio: float = 0.6,
         min_gap_ratio: float = 0.25,
-        min_eye_span_px: float = 40.0,
+        min_eye_span_px: float = 20.0,
     ) -> None:
         self.min_samples = min_samples
         self.min_valid_ratio = min_valid_ratio
@@ -165,6 +167,17 @@ class Calibrator:
             and m.eye_span_px >= self.min_eye_span_px
         ):
             self._samples[phase].append(m)
+
+    def summary(self) -> dict[str, object]:
+        """Numeric summary for logs (no image data): valid/total counts and median EARs."""
+        out: dict[str, object] = {}
+        for phase in ("open", "closed"):
+            samples = self._samples[phase]
+            out[f"{phase}_valid"] = f"{len(samples)}/{self._totals[phase]}"
+            for eye in ("right", "left"):
+                values = [getattr(m, f"{eye}_ear") for m in samples]
+                out[f"{phase}_{eye}_ear"] = f"{statistics.median(values):.3f}" if values else "na"
+        return out
 
     def result(self) -> CalibrationResult:
         """Validate sample quality and compute thresholds; fail closed."""
@@ -188,7 +201,7 @@ class Calibrator:
         return CalibrationResult(
             True,
             "ok",
-            Calibration(eyes["right"], eyes["left"], min_eye_span_px=max(self.min_eye_span_px, 0.6 * span)),
+            Calibration(eyes["right"], eyes["left"], min_eye_span_px=max(self.min_eye_span_px, 0.5 * span)),
         )
 
 
@@ -284,8 +297,11 @@ class MediaPipeFaceMeasurer:
 
     def measure(self, frame_bgr: Any, captured_at: float) -> FaceMeasurement:
         """Measure one BGR frame (from ``HeadCamera``). The frame is not retained."""
+        import time
+
         import cv2
 
+        started = time.perf_counter()
         ts_ms = max(int(captured_at * 1000), self._last_ts_ms + 1)
         self._last_ts_ms = ts_ms
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
@@ -293,7 +309,8 @@ class MediaPipeFaceMeasurer:
         image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
         result = self._landmarker.detect_for_video(image, ts_ms)
         faces = [[(lm.x * width, lm.y * height) for lm in face] for face in result.face_landmarks]
-        return measure_landmarks(faces, captured_at)
+        m = measure_landmarks(faces, captured_at)
+        return replace(m, inference_ms=(time.perf_counter() - started) * 1000.0)
 
     def close(self) -> None:
         """Release the landmarker."""
@@ -315,6 +332,9 @@ class CameraEyeSource:
         self._latest: FaceMeasurement | None = None
         self.classifier: EyeClassifier | None = None
         self.frames = 0
+        self.last: FaceMeasurement | None = None
+        self._stat_frames = 0
+        self._stat_infer_ms = 0.0
 
     def start(self) -> None:
         """Register the consumer and start the SDK drain thread."""
@@ -328,7 +348,17 @@ class CameraEyeSource:
             m = FaceMeasurement(captured_at, 0, error=f"inference_error:{type(exc).__name__}")
         with self._lock:
             self._latest = m
+            self.last = m
             self.frames += 1
+            self._stat_frames += 1
+            self._stat_infer_ms += m.inference_ms
+
+    def take_stats(self) -> tuple[int, float]:
+        """Frames and mean inference ms since the previous call (for status logs)."""
+        with self._lock:
+            frames, total = self._stat_frames, self._stat_infer_ms
+            self._stat_frames, self._stat_infer_ms = 0, 0.0
+        return frames, (total / frames if frames else 0.0)
 
     def take_measurement(self) -> FaceMeasurement | None:
         """Return the newest unseen measurement, or ``None``."""
