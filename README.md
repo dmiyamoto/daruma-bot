@@ -2,9 +2,9 @@
 
 Don't blink. Your robot is getting closer.
 
-A reverse Red Light, Green Light game for Palmimo. The robot tries to sneak forward while the player deliberately closes both eyes. Opening either eye freezes the robot. Catch it moving three times before it reaches its virtual goal.
+A reverse Red Light, Green Light game for Palmimo. The robot tries to sneak forward while the player covers both eyes with their hands. Uncovering or ambiguous evidence stops the robot. Catch it moving three times before it reaches its virtual goal.
 
-**Status:** the simulation is playable and tested. Vision mode (real camera and face display, virtual motion) is implemented but has not been run on a device. Live motion is implemented behind safety gates and is **unvalidated on hardware**: it is disabled by default and never offered from Portal. See [docs/DEVELOPMENT_STATUS.md](docs/DEVELOPMENT_STATUS.md).
+**Status:** hand-cover and Portal live-mode source update. Hardware acceptance is still pending. Portal defaults to `vision`; `live` requires explicit safety acknowledgement. See [docs/HAND_COVER_UPDATE.md](docs/HAND_COVER_UPDATE.md) for the current instructions, which supersede conflicting older development documents.
 
 ## Modes
 
@@ -13,7 +13,7 @@ A reverse Red Light, Green Light game for Palmimo. The robot tries to sneak forw
 | `simulation` (default) | none | virtual (scripted eyes, fake robot, virtual clock) | CLI, Portal |
 | `camera-check` | head camera only | none. Logs eye measurements once per second for 60 s | CLI, Portal |
 | `vision` | head camera, face display, optional speaker | virtual. The servo driver is never constructed. | CLI, Portal |
-| `live` | as `vision` plus the servo bus | real, bounded 0.25 s `creep()` bursts (`--gait forward` optional) | supervised CLI only, after [docs/SAFETY.md](docs/SAFETY.md) |
+| `live` | as `vision` plus the servo bus | real, bounded 0.25 s `forward()` bursts (`--gait creep` optional) | supervised CLI or Portal, after [docs/SAFETY.md](docs/SAFETY.md) |
 
 ## Install and run (development machine)
 
@@ -27,7 +27,7 @@ uv run python main.py --scenario robot-win --difficulty 3
 uv run python main.py --realtime --face        # watchable pace; reactions on the robot's face (as Portal runs it)
 ```
 
-Vision mode on a DevKit. The first run downloads the 3.7 MB MediaPipe face model once and verifies its sha256. Add `--voice` for Japanese speech; the first run downloads the Piper voice once.
+Vision mode on a DevKit. The first run downloads pinned MediaPipe face and hand models (about 11.6 MB total) and verifies their SHA-256. Add `--voice` for Japanese speech; the first run downloads the Piper voice once.
 
 ```bash
 uv run python main.py --mode vision --voice
@@ -48,7 +48,7 @@ Tests use fakes, injected time and synthetic landmarks. They never open a device
 
 ## Palmimo Portal
 
-`palmimo.toml` offers `mode` (`simulation` / `vision`), `difficulty` (1–3), `scenario` and `voice`. Installation and update steps are in [docs/TEMPLATE_README.md](docs/TEMPLATE_README.md) (section 2). The manifest consistency is enforced by `tests/test_manifest.py`.
+`palmimo.toml` offers `camera-check`, `vision` (Portal default), `simulation` and `live`. For live, choose `live`, enable `live_ack`, choose `forward`, save, and start manually. Never enable auto-start. First follow the safety and diagnostic steps in [docs/HAND_COVER_UPDATE.md](docs/HAND_COVER_UPDATE.md). Installation and update steps are in [docs/TEMPLATE_README.md](docs/TEMPLATE_README.md) (section 2). The manifest consistency is enforced by `tests/test_manifest.py`.
 
 ## Development documents
 

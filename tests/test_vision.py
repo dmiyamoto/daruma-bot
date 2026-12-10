@@ -128,21 +128,15 @@ def test_calibration_rejects_multiple_faces_frames() -> None:
 
 
 class FakeEyeSource:
-    """Stands in for CameraEyeSource: open eyes first, closed after *switch_at*."""
-
-    def __init__(self, clock, switch_at: float, closed_ear: float = 0.08) -> None:
+    def __init__(self, clock, state):
         self.clock = clock
-        self.switch_at = switch_at
-        self.closed_ear = closed_ear
-        self.classifier = None
+        self.state = state
 
     def take_measurement(self) -> FaceMeasurement:
-        t = self.clock.now()
-        ear = 0.30 if t < self.switch_at else self.closed_ear
-        return measure_landmarks([face(ear, ear)], t)
+        return FaceMeasurement(self.clock.now(), 1, cover_state=self.state)
 
 
-def _run_calibration(closed_ear: float):
+def _run_calibration(state):
     from daruma_bot.app import calibrate
     from daruma_bot.clock import VirtualClock
     from daruma_bot.config import GameConfig
@@ -151,27 +145,24 @@ def _run_calibration(closed_ear: float):
 
     clock = VirtualClock()
     game = Game(GameConfig())
-    # open phase: 4 s countdown + 3 s samples; the player closes during the closed countdown.
-    source = FakeEyeSource(clock, switch_at=8.0, closed_ear=closed_ear)
     effects = LogEffectSink()
-    ok = calibrate(game, source, effects, clock)  # type: ignore[arg-type]
-    return ok, game, source, effects
+    ok = calibrate(game, FakeEyeSource(clock, state), effects, clock)
+    return ok, game, effects
 
 
-def test_calibrate_routine_installs_classifier_and_readies_game() -> None:
+def test_calibrate_routine_readies_game_with_uncovered_face() -> None:
     from daruma_bot.game import Phase
 
-    ok, game, source, effects = _run_calibration(0.08)
+    ok, game, effects = _run_calibration(EyeState.OPEN)
     assert ok and game.phase is Phase.READY and not game.armed
-    assert source.classifier is not None
-    assert [n for n, _, _ in effects.played][:2] == ["calibrate_open", "calibrate_close"]
+    assert effects.played[0][0] == "calibrate_open"
 
 
-def test_calibrate_routine_fails_closed_without_eye_closure() -> None:
+def test_calibrate_routine_fails_closed_without_uncovered_face() -> None:
     from daruma_bot.game import Phase
 
-    ok, game, source, _ = _run_calibration(0.29)  # player never really closes
-    assert not ok and game.phase is Phase.DISARMED and source.classifier is None
+    ok, game, _ = _run_calibration(EyeState.UNKNOWN)
+    assert not ok and game.phase is Phase.DISARMED
     assert not game.arm(0.0)
 
 

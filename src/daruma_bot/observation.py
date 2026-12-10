@@ -22,10 +22,11 @@ class Observation:
     """One classified camera frame.
 
     Attributes:
-        state: OPEN if either eye is reliably open, CLOSED only if both are
-            reliably closed, UNKNOWN otherwise.
+        state: In hand-cover mode, OPEN means uncovered and CLOSED means both
+            eyes have positive hand-cover evidence. UNKNOWN otherwise.
         captured_at: Monotonic capture time in seconds (same clock as the game).
-        face_count: Number of faces detected (anything but 1 must be UNKNOWN).
+        face_count: Number of tracked players (1 for a valid observation). Raw
+            face detector count is recorded separately in FaceMeasurement.
         quality: 0..1 confidence of the classification.
         reason: Short machine-readable reason for UNKNOWN (e.g. "no_face").
     """

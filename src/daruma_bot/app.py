@@ -1,13 +1,14 @@
 """Device-backed modes: ``vision`` (camera + face/voice, virtual motion) and ``live``.
 
 ``vision`` never constructs a servo driver, so the legs cannot move.
-``live`` connects the servo driver only after an operator types ARM on a TTY,
+``live`` requires explicit safety acknowledgement and a supervised CLI or Portal launch,
 and is unvalidated on hardware (see docs/SAFETY.md and docs/DEVELOPMENT_STATUS.md).
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import random
 import re
 import sys
@@ -21,12 +22,14 @@ from .clock import MonotonicClock
 from .config import GameConfig
 from .effects import EffectSink, PalmimoEffectSink
 from .game import Game, Outcome, Phase
+from .observation import EyeState
 from .robot_adapter import FakeRobot, PalmimoRobot, RobotPort
 from .runtime import RoundRunner
 from .vision import (
-    Calibrator,
+    DEFAULT_HAND_MODEL_PATH,
+    HAND_MODEL_SHA256,
+    HAND_MODEL_URL,
     CameraEyeSource,
-    EyeClassifier,
     MediaPipeFaceMeasurer,
     ensure_model,
 )
@@ -45,7 +48,7 @@ def verify_stop_capability(robot: object) -> list[str]:
     return [name for name in REQUIRED_STOP_API if not callable(getattr(robot, name, None))]
 
 
-CAMERA_CONFIG = {"proc_width": 960, "proc_height": 720}
+CAMERA_CONFIG = {"proc_width": 640, "proc_height": 480}
 
 
 def wait_for_camera(source: CameraEyeSource, clock: MonotonicClock, timeout_s: float = 15.0) -> bool:
@@ -94,7 +97,7 @@ class StatusLoggingSource:
             last = self.source.last
             log.info(
                 "event=eye_status fps=%.1f infer_ms=%.0f max_age_ms=%.0f states=%s last_reason=%s faces=%s "
-                "ear_r=%s ear_l=%s eye_span_px=%s",
+                "ear_r=%s ear_l=%s eye_span_px=%s hands=%s cover=%s cover_reason=%s",
                 frames / self.interval_s,
                 infer_ms,
                 self._max_age_ms,
@@ -104,6 +107,9 @@ class StatusLoggingSource:
                 f"{last.right_ear:.3f}" if last and last.right_ear is not None else "na",
                 f"{last.left_ear:.3f}" if last and last.left_ear is not None else "na",
                 f"{last.eye_span_px:.0f}" if last else "na",
+                last.hand_count if last else "na",
+                last.cover_state if last else "na",
+                last.cover_reason if last else "na",
             )
             self._counts.clear()
             self._last_reason = ""
@@ -120,54 +126,63 @@ def calibrate(
     *,
     instruction_s: float = 4.0,
     sample_s: float = 3.0,
+    stop_requested: Callable[[], bool] = lambda: False,
 ) -> bool:
-    """Collect open/closed samples with motors disabled and install the classifier.
-
-    Each phase announces itself (face, voice if enabled, log), counts down, then
-    samples. The summary of valid frames and median eye ratios is logged so a
-    failure can be diagnosed from the Portal log alone.
-    """
-    calibrator = Calibrator()
+    """Validate fresh uncovered-face observations before arming the game."""
+    # Hand-cover mode calibrates a clearly visible, uncovered player only.
+    # Covering during the live round is checked against fresh hand landmarks.
     for intent in game.begin_calibration(clock.now()):
         effects.play(getattr(intent, "name", ""))
-    steps = (
-        ("open", None, "keep BOTH EYES OPEN and look at the robot"),
-        ("closed", "calibrate_close", "CLOSE BOTH EYES and keep them closed"),
-    )
-    for phase, effect, instruction in steps:
-        if effect:
-            effects.play(effect)
-        for remaining in range(int(instruction_s), 0, -1):
-            log.info("event=calibration_step step=%s instruction='%s' starts_in_s=%d", phase, instruction, remaining)
-            clock.sleep(1.0)
-        clock.sleep(instruction_s - int(instruction_s))
-        source.take_measurement()  # drop anything captured during the instruction
-        log.info("event=calibration_sampling step=%s duration_s=%.1f", phase, sample_s)
-        end = clock.now() + sample_s
-        while clock.now() < end:
-            m = source.take_measurement()
-            if m is not None:
-                calibrator.add(phase, m)
-            clock.sleep(0.01)
-    result = calibrator.result()
-    summary = " ".join(f"{k}={v}" for k, v in calibrator.summary().items())
-    for intent in game.finish_calibration(result.ok, clock.now(), result.reason):
+    log.info("event=calibration_step step=uncovered instruction='look at robot with hands away from eyes'")
+    deadline = clock.now() + instruction_s
+    while clock.now() < deadline:
+        if stop_requested():
+            return False
+        clock.sleep(0.05)
+    source.take_measurement()
+    valid = total = 0
+    end = clock.now() + sample_s
+    while clock.now() < end:
+        if stop_requested():
+            return False
+        m = source.take_measurement()
+        if m is not None:
+            total += 1
+            if (
+                m.cover_state is EyeState.OPEN
+                and m.face_count == 1
+                and m.error is None
+                and 0 <= clock.now() - m.captured_at <= game.config.safety.max_frame_age_s
+            ):
+                valid += 1
+        clock.sleep(0.01)
+    ok = valid >= 5 and valid / max(total, 1) >= 0.6
+    reason = "ok" if ok else "uncovered_face_not_reliably_detected"
+    for intent in game.finish_calibration(ok, clock.now(), reason):
         effects.play(getattr(intent, "name", ""))
-    if result.ok and result.calibration is not None:
-        source.classifier = EyeClassifier(result.calibration)
+    if ok:
         effects.play("calibration_ok")
-    log.info("event=calibration_result ok=%s reason=%s %s", result.ok, result.reason, summary)
-    return result.ok
+    log.info("event=calibration_result ok=%s reason=%s valid=%d total=%d", ok, reason, valid, total)
+    return ok
 
 
 def calibrate_with_retries(
-    game: Game, source: CameraEyeSource, effects: EffectSink, clock: MonotonicClock, attempts: int = 3
+    game: Game,
+    source: CameraEyeSource,
+    effects: EffectSink,
+    clock: MonotonicClock,
+    attempts: int = 3,
+    stop_requested: Callable[[], bool] = lambda: False,
 ) -> bool:
     """Calibrate up to *attempts* times (no motion is involved, so retrying is safe)."""
     for attempt in range(1, attempts + 1):
         log.info("event=calibration_attempt attempt=%d of=%d", attempt, attempts)
-        if calibrate(game, source, effects, clock):
+        if stop_requested():
+            return False
+        if calibrate(game, source, effects, clock, stop_requested=stop_requested):
             return True
+        if stop_requested():
+            return False
         clock.sleep(2.0)
     return False
 
@@ -247,7 +262,7 @@ def _connect_live_robot(max_burst_s: float, gait: str) -> tuple[Palmimo, Palmimo
         raise RuntimeError(f"SDK stop capability not verified; missing: {missing}")
     log.warning("event=servo_connect note='wake glide: the robot stands up to neutral'")
     robot.connect()
-    log.info("event=gait gait=%s", gait)
+    log.info("event=servo_connected gait=%s", gait)
     return robot, PalmimoRobot(robot, max_burst_s=max_burst_s, motion=gait)
 
 
@@ -260,14 +275,16 @@ def run_device_mode(
     tts: str = "local",
     model_path: Path,
     allow_model_download: bool,
-    gait: str = "creep",
+    gait: str = "forward",
+    live_ack: bool = False,
 ) -> int:
     """Run ``vision`` or ``live`` mode. Returns a process exit code."""
     from palmimo_sdk import HeadCamera, HeadCameraConfig, shutdown
 
     live = mode == "live"
-    if live and not _interactive():
-        log.error("event=live_refused reason='live mode needs an operator at a TTY to type ARM'")
+    portal_live = live and bool(os.environ.get("PALMIMO_APP_ID")) and not _interactive()
+    if live and (not live_ack or (not _interactive() and not portal_live)):
+        log.error("event=live_refused reason='explicit safety acknowledgement and Portal or TTY required'")
         return 2
 
     clock = MonotonicClock()
@@ -278,7 +295,13 @@ def run_device_mode(
     with ExitStack() as stack:
         try:
             model = ensure_model(model_path, allow_download=allow_model_download)
-            measurer = MediaPipeFaceMeasurer(model)
+            hand_model = ensure_model(
+                DEFAULT_HAND_MODEL_PATH,
+                allow_download=allow_model_download,
+                url=HAND_MODEL_URL,
+                sha256=HAND_MODEL_SHA256,
+            )
+            measurer = MediaPipeFaceMeasurer(model, hand_model_path=hand_model)
             stack.callback(measurer.close)
             camera = HeadCamera(HeadCameraConfig(**CAMERA_CONFIG))
             stack.callback(camera.close)
@@ -302,16 +325,27 @@ def run_device_mode(
             effects.play("greet")
             clock.sleep(3.0)
             while not stop_requested():
-                if not calibrate_with_retries(game, source, effects, clock):
+                if not calibrate_with_retries(game, source, effects, clock, stop_requested=stop_requested):
                     if _interactive() and _ask("Calibration failed. Type RETRY to try again: ") == "RETRY":
                         continue
                     exit_code = 3
                     break
                 if live:
-                    if _ask(f"Area checked, second operator ready? Type {LIVE_ARM_WORD} to connect servos: ") != (
-                        LIVE_ARM_WORD
+                    if portal_live:
+                        log.warning(
+                            "event=portal_arm_countdown seconds=5 "
+                            "note='supervised area only; use Portal Stop to cancel'"
+                        )
+                        deadline = clock.now() + 5.0
+                        while clock.now() < deadline and not stop_requested():
+                            clock.sleep(0.05)
+                    elif (
+                        _ask(f"Area checked, second operator ready? Type {LIVE_ARM_WORD} to connect servos: ")
+                        != LIVE_ARM_WORD
                     ):
                         log.info("event=live_not_armed")
+                        break
+                    if stop_requested():
                         break
                     if palmimo is None:
                         palmimo, live_robot = _connect_live_robot(config.safety.max_burst_s, gait)
@@ -359,18 +393,17 @@ def _report(game: Game) -> None:
 
 
 def run_camera_check(*, model_path: Path, allow_model_download: bool, seconds: float = 60.0) -> int:
-    """Open only the head camera and log eye measurements once per second. No servos, no display.
-
-    Use it to see whether the camera delivers frames and how eye ratios change when the
-    player opens and closes their eyes, before trying ``vision`` mode.
-    """
+    """Log real camera hand-cover states once per second; no motors or display."""
     from palmimo_sdk import HeadCamera, HeadCameraConfig, shutdown
 
     clock = MonotonicClock()
     stop = shutdown.StopRequest()
     with ExitStack() as stack:
         model = ensure_model(model_path, allow_download=allow_model_download)
-        measurer = MediaPipeFaceMeasurer(model)
+        hand_model = ensure_model(
+            DEFAULT_HAND_MODEL_PATH, allow_download=allow_model_download, url=HAND_MODEL_URL, sha256=HAND_MODEL_SHA256
+        )
+        measurer = MediaPipeFaceMeasurer(model, hand_model_path=hand_model)
         stack.callback(measurer.close)
         camera = HeadCamera(HeadCameraConfig(**CAMERA_CONFIG))
         stack.callback(camera.close)
@@ -379,7 +412,11 @@ def run_camera_check(*, model_path: Path, allow_model_download: bool, seconds: f
         stop_requested = stack.enter_context(shutdown.stop_flag_on_signals(stop))
         if not wait_for_camera(source, clock):
             return 4
-        log.info("event=camera_check seconds=%.0f instruction='open and close your eyes; watch ear_r/ear_l'", seconds)
+        log.info(
+            "event=camera_check seconds=%.0f instruction='cover both eyes with hands then uncover; "
+            "watch cover and cover_reason'",
+            seconds,
+        )
         status = StatusLoggingSource(source, clock)
         end = clock.now() + seconds
         while clock.now() < end and not stop_requested():

@@ -1,20 +1,16 @@
 # Palmimo Portal manifest for DarumaBot.
 # Spec: https://github.com/Jizai-inc/palmimo-devkit/blob/main/doc/reference/app-manifest.md
 #
-# Portal offers only modes that never energize the leg servos:
-#   simulation   - no devices at all (scripted eyes, virtual robot)
-#   camera-check - head camera only; logs eye measurements once per second
-#   vision     - head camera + face display (+ optional voice); motion is virtual
-# Live motion is deliberately NOT available from Portal: Portal has no supported
-# operator-arming input, so live runs only from a supervised CLI session.
+# Live motion is opt-in: select live and acknowledge the safety checklist.
+# Never enable automatic startup for live mode.
 
 schema = 1
 name = "daruma-bot"
-description = "Reverse Red Light, Green Light: close your eyes and the robot sneaks closer; open them to freeze it."
+description = "Reverse Red Light, Green Light: cover your eyes with your hands and the robot sneaks closer; open them to freeze it."
 
 # Run through `uv run` in the app directory; no shell. Portal launches are always
 # paced in real time (--realtime) so a simulated round can be watched.
-command = ["python", "main.py", "--mode", "{mode}", "--difficulty", "{difficulty}", "--scenario", "{scenario}", "--realtime", "{face}", "{voice}", "--tts", "{tts}"]
+command = ["python", "main.py", "--mode", "{mode}", "--difficulty", "{difficulty}", "--scenario", "{scenario}", "--realtime", "{face}", "{voice}", "--tts", "{tts}", "{live_ack}", "--gait", "{gait}"]
 
 # camera: eye-state detection. motor_display: the face display (the servo driver is
 # never constructed in Portal modes). audio: optional Japanese voice lines.
@@ -22,9 +18,9 @@ devices = ["camera", "motor_display", "audio"]
 
 [params.mode]
 type = "enum"
-choices = ["simulation", "camera-check", "vision"]
-default = "simulation"
-description = "simulation: no devices. camera-check: logs head-camera eye measurements for 60 s. vision: camera + face, virtual motion."
+choices = ["simulation", "camera-check", "vision", "live"]
+default = "vision"
+description = "simulation: scripted. camera-check: real camera only. vision: camera + virtual motion. live: real motors, requires safety acknowledgement."
 
 [params.difficulty]
 type = "int"
@@ -56,6 +52,18 @@ type = "enum"
 choices = ["local", "openai"]
 default = "local"
 description = "Voice engine when voice is on: local (offline Piper) or openai (OpenAI TTS; needs OPENAI_API_KEY, falls back to local)."
+
+[params.live_ack]
+type = "bool"
+default = false
+flag = "--i-have-completed-the-safety-checklist"
+description = "Live only: supervised, bounded play area checked, operator ready to stop. Never use auto-start."
+
+[params.gait]
+type = "enum"
+choices = ["forward", "creep"]
+default = "forward"
+description = "Live gait: forward or slower creep."
 
 # Only read when tts = "openai". Enter the value on the Portal "Environment variables" screen.
 [env.OPENAI_API_KEY]

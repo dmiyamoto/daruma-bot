@@ -33,11 +33,11 @@ class EffectSpec:
 
 EFFECTS: dict[str, EffectSpec] = {
     "greet": EffectSpec("SMILE", ("ぼくがゴールする前に、動いているところを見つけてね！",)),
-    "calibrate_open": EffectSpec("IDEA", ("目を開けて、こっちを見てね。",)),
-    "calibrate_close": EffectSpec("THINKING", ("そのまま、目をぎゅっと閉じてね。",)),
+    "calibrate_open": EffectSpec("IDEA", ("手を目から離して、こっちを見てね。",)),
+    "calibrate_close": EffectSpec("THINKING", ("両目を手で隠してね。",)),
     "calibration_ok": EffectSpec("HAPPY", ("準備できたよ！",)),
     "calibration_failed": EffectSpec("SAD", ("うまく目が見えなかったよ。明るさや位置を確かめてね。",)),
-    "start": EffectSpec("SMILE", ("よーい、スタート！目を閉じたら、こっそり近づくよ。",)),
+    "start": EffectSpec("SMILE", ("よーい、スタート！両目を手で隠したら、こっそり近づくよ。",)),
     "sneak": EffectSpec("THINKING"),
     "caught": EffectSpec("SURPRISED", ("えっ、見てたの！？", "うわっ、バレちゃった！", "ひえっ、見つかった！")),
     "progress": EffectSpec("SMILE", ("しめしめ…", "ふふふ、ちょっと進んだよ。", "まだ気づいてないね…")),

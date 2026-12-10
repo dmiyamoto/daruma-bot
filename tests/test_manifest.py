@@ -64,8 +64,11 @@ def test_params_match_cli_choices_and_defaults() -> None:
     actions = _actions()
     params = MANIFEST["params"]
     assert set(params["mode"]["choices"]) <= set(actions["mode"].choices)
-    assert "live" not in params["mode"]["choices"]  # Portal never offers live motion
-    assert params["mode"]["default"] == actions["mode"].default == "simulation"
+    assert "live" in params["mode"]["choices"]
+    assert params["live_ack"]["default"] is False
+    assert params["live_ack"]["flag"] == "--i-have-completed-the-safety-checklist"
+    assert params["mode"]["default"] == "vision"
+    assert actions["mode"].default == "simulation"
     assert set(actions["difficulty"].choices) == set(
         range(params["difficulty"]["min"], params["difficulty"]["max"] + 1)
     )
@@ -105,7 +108,7 @@ class RecordingDisplay:
         self.disconnected = True
 
 
-def test_default_portal_command_runs_paced_simulation_on_face_display(
+def test_explicit_portal_simulation_runs_paced_on_face_display(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import daruma_bot.app
@@ -113,6 +116,7 @@ def test_default_portal_command_runs_paced_simulation_on_face_display(
     from daruma_bot.clock import VirtualClock
 
     defaults = {k: v["default"] for k, v in MANIFEST["params"].items()}
+    defaults["mode"] = "simulation"
     argv = _expand(defaults)
     args = build_parser().parse_args(argv)
     assert args.mode == "simulation" and args.realtime and args.face and not args.voice
@@ -135,7 +139,7 @@ def test_default_portal_command_runs_paced_simulation_on_face_display(
     assert display.disconnected
 
 
-@pytest.mark.parametrize("mode", ["simulation", "camera-check", "vision"])
+@pytest.mark.parametrize("mode", ["simulation", "camera-check", "vision", "live"])
 def test_every_portal_mode_parses(mode: str) -> None:
     values = {k: v["default"] for k, v in MANIFEST["params"].items()}
     values.update(mode=mode, voice=True)
@@ -159,3 +163,13 @@ def test_i18n_companion_keys() -> None:
         assert re.fullmatch(r"[a-z]{2,3}(-[a-z0-9]+)*", locale)
         assert set(messages) <= allowed
         assert all(0 < len(v) <= 200 for v in messages.values())
+
+
+def test_portal_live_requires_explicit_ack(monkeypatch):
+    monkeypatch.setenv("PALMIMO_APP_ID", "dmiyamoto.daruma-bot")
+    values = {k: v["default"] for k, v in MANIFEST["params"].items()}
+    values["mode"] = "live"
+    assert main(_expand(values)) == 2
+    values["live_ack"] = True
+    args = build_parser().parse_args(_expand(values))
+    assert args.live_ack and args.mode == "live" and args.gait == "forward"

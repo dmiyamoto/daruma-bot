@@ -1,8 +1,8 @@
-"""Local eye-state detection.
+"""Local hand-cover and legacy eye-state detection.
 
-Pipeline: SDK ``HeadCamera`` frame -> MediaPipe FaceLandmarker (local model,
-no cloud) -> per-eye eye aspect ratio (EAR) -> per-player calibrated
-thresholds -> OPEN / CLOSED / UNKNOWN.
+Pipeline: SDK HeadCamera -> local MediaPipe face and hand landmarks ->
+hand/eye overlap -> OPEN (uncovered), CLOSED (covered), or UNKNOWN. The
+legacy EAR classifier is retained for unit tests and diagnostics.
 
 Frames stay in memory inside the camera consumer callback; only numeric
 measurements leave it. No identity recognition, no image storage.
@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .cover import CoverTracker
 from .observation import EyeState, Observation
 
 if TYPE_CHECKING:
@@ -44,6 +45,12 @@ MODEL_URL = (
 )
 MODEL_SHA256 = "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"
 DEFAULT_MODEL_PATH = Path.home() / ".cache" / "daruma-bot" / "face_landmarker.task"
+
+HAND_MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
+)
+HAND_MODEL_SHA256 = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
+DEFAULT_HAND_MODEL_PATH = DEFAULT_MODEL_PATH.with_name("hand_landmarker.task")
 
 Point = tuple[float, float]
 
@@ -69,6 +76,9 @@ class FaceMeasurement:
     eye_span_px: float = 0.0
     error: str | None = None
     inference_ms: float = 0.0
+    cover_state: EyeState | None = None
+    cover_reason: str = ""
+    hand_count: int = 0
 
 
 def _dist(a: Point, b: Point) -> float:
@@ -250,7 +260,13 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def ensure_model(path: Path = DEFAULT_MODEL_PATH, *, allow_download: bool = True) -> Path:
+def ensure_model(
+    path: Path = DEFAULT_MODEL_PATH,
+    *,
+    allow_download: bool = True,
+    url: str = MODEL_URL,
+    sha256: str = MODEL_SHA256,
+) -> Path:
     """Return a verified local model path, downloading once if allowed.
 
     The model is cached; it is never fetched again once present and verified.
@@ -260,15 +276,16 @@ def ensure_model(path: Path = DEFAULT_MODEL_PATH, *, allow_download: bool = True
         OSError: Download failed or checksum mismatch.
     """
     if path.exists():
-        if file_sha256(path) == MODEL_SHA256:
+        if file_sha256(path) == sha256:
             return path
         raise OSError(f"model checksum mismatch at {path}; delete it and fetch again")
     if not allow_download:
-        raise FileNotFoundError(f"face model not found at {path}; run with --fetch-model")
+        raise FileNotFoundError(f"face model not found at {path}; enable model download")
     from palmimo_sdk.download import download_atomic
 
-    log.info("event=model_download url=%s dest=%s", MODEL_URL, path)
-    download_atomic(MODEL_URL, path, timeout=30.0, sha256=MODEL_SHA256)
+    log.info("event=model_download url=%s dest=%s", url, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    download_atomic(url, path, timeout=30.0, sha256=sha256)
     return path
 
 
@@ -281,7 +298,7 @@ class MediaPipeFaceMeasurer:
         max_faces: Detect up to this many faces so multiple faces can be rejected.
     """
 
-    def __init__(self, model_path: Path, max_faces: int = 2) -> None:
+    def __init__(self, model_path: Path, max_faces: int = 2, hand_model_path: Path | None = None) -> None:
         import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions
         from mediapipe.tasks.python.vision import FaceLandmarker, FaceLandmarkerOptions, RunningMode
@@ -294,6 +311,22 @@ class MediaPipeFaceMeasurer:
         )
         self._landmarker = FaceLandmarker.create_from_options(options)
         self._last_ts_ms = -1
+        self._hand_landmarker = None
+        self._cover = CoverTracker()
+        if hand_model_path is not None:
+            from mediapipe.tasks.python.vision import HandLandmarker, HandLandmarkerOptions
+
+            try:
+                self._hand_landmarker = HandLandmarker.create_from_options(
+                    HandLandmarkerOptions(
+                        base_options=BaseOptions(model_asset_path=str(hand_model_path)),
+                        running_mode=RunningMode.VIDEO,
+                        num_hands=2,
+                    )
+                )
+            except BaseException:
+                self._landmarker.close()
+                raise
 
     def measure(self, frame_bgr: Any, captured_at: float) -> FaceMeasurement:
         """Measure one BGR frame (from ``HeadCamera``). The frame is not retained."""
@@ -310,10 +343,20 @@ class MediaPipeFaceMeasurer:
         result = self._landmarker.detect_for_video(image, ts_ms)
         faces = [[(lm.x * width, lm.y * height) for lm in face] for face in result.face_landmarks]
         m = measure_landmarks(faces, captured_at)
+        if self._hand_landmarker is not None:
+            hand_result = self._hand_landmarker.detect_for_video(image, ts_ms)
+            hands = [[(lm.x * width, lm.y * height) for lm in hand] for hand in hand_result.hand_landmarks]
+            eyes = None
+            if len(faces) == 1 and len(faces[0]) >= MIN_LANDMARKS:
+                eyes = tuple(faces[0][i] for i in RIGHT_EYE_IDX), tuple(faces[0][i] for i in LEFT_EYE_IDX)
+            state, reason = self._cover.classify(captured_at, len(faces), eyes, hands)
+            m = replace(m, cover_state=state, cover_reason=reason, hand_count=len(hands))
         return replace(m, inference_ms=(time.perf_counter() - started) * 1000.0)
 
     def close(self) -> None:
         """Release the landmarker."""
+        if self._hand_landmarker is not None:
+            self._hand_landmarker.close()
         self._landmarker.close()
 
 
@@ -371,6 +414,19 @@ class CameraEyeSource:
         m = self.take_measurement()
         if m is None:
             return []
+        if m.cover_state is not None:
+            # A recent eye anchor plus current hand evidence represents the one
+            # tracked player even when their face is occluded. Raw count is logged.
+            valid = m.cover_state is not EyeState.UNKNOWN and m.error is None
+            return [
+                Observation(
+                    m.cover_state if valid else EyeState.UNKNOWN,
+                    m.captured_at,
+                    1 if valid else m.face_count,
+                    1.0 if valid else 0.0,
+                    m.cover_reason,
+                )
+            ]
         if self.classifier is None:
             return [Observation(EyeState.UNKNOWN, m.captured_at, m.face_count, 0.0, "uncalibrated")]
         return [self.classifier.classify(m)]

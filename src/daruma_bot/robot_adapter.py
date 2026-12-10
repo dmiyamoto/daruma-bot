@@ -245,10 +245,12 @@ class PalmimoRobot:
         dt = 1.0 / robot.fps
         frames = max(1, min(round(duration * robot.fps), round(self._max_burst_s * robot.fps)))
         failed = False
+        initial_frames = self.frames_streamed
         try:
             checkpoint = robot.cancel_checkpoint()
             if not self._stop_flag.is_set():
                 getattr(robot, self._motion)()
+                log.info("event=motor_burst_started gait=%s duration_s=%.3f frames=%d", self._motion, duration, frames)
                 start = time.perf_counter()
                 for i in range(frames):
                     if self._stop_flag.is_set():
@@ -272,6 +274,12 @@ class PalmimoRobot:
                 failed = True
                 self._set_fault("stop_error")
                 log.exception("event=stop_error")
+        log.info(
+            "event=motor_burst_finished gait=%s step_calls=%d fault=%s",
+            self._motion,
+            self.frames_streamed - initial_frames,
+            failed,
+        )
         with self._lock:
             if self._state is RobotState.MOVING:
                 self._state = RobotState.STOPPING
